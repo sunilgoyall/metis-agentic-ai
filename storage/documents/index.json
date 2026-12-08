@@ -1,0 +1,26 @@
+{
+  "documents": [],
+  "folders": [
+    {
+      "id": "folder_general",
+      "name": "General",
+      "color": "#1D4ED8",
+      "createdAt": 1796509094973,
+      "updatedAt": 1796509094973
+    },
+    {
+      "id": "folder_reports",
+      "name": "Reports & Research",
+      "color": "#0891B2",
+      "createdAt": 1796509094973,
+      "updatedAt": 1796509094973
+    },
+    {
+      "id": "folder_exports",
+      "name": "Chat Exports",
+      "color": "#0284C7",
+      "createdAt": 1796509094973,
+      "updatedAt": 1796509094973
+    }
+  ]
+}

@@ -1,0 +1,760 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function isStringOfSize(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumberInRange(data, key, minVal, maxVal) {
+      return !(key in data) || (data[key] is number && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isBoundedStringList(val, maxItems) {
+      return val is list
+        && val.size() <= maxItems
+        && (val.size() == 0 || (val[0] is string && val[0].size() <= 300));
+    }
+
+    function isOptionalStringList(data, key, maxItems) {
+      return !(key in data) || isBoundedStringList(data[key], maxItems);
+    }
+
+    function hasMedicalRoot(userId) {
+      return exists(/databases/$(database)/documents/medicalUsers/$(userId));
+    }
+
+    function hasDocRoot(userId) {
+      return exists(/databases/$(database)/documents/docUsers/$(userId));
+    }
+
+    function hasMusicRoot(userId) {
+      return exists(/databases/$(database)/documents/musicUsers/$(userId));
+    }
+
+    function hasResumeRoot(userId) {
+      return exists(/databases/$(database)/documents/resumeUsers/$(userId));
+    }
+
+    // --- Medical Validation Blueprints ---
+    function isValidMedicalProfile(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'consentAccepted', 'shareHealthProfileWithAi', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'displayName', 'consentAccepted', 'shareHealthProfileWithAi',
+          'emergencyRegion', 'age', 'biologicalSex', 'heightCm', 'weightKg',
+          'bloodGroup', 'conditions', 'allergies', 'medications', 'surgeries',
+          'familyHistory', 'emergencyContact', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.consentAccepted is bool
+        && data.shareHealthProfileWithAi is bool
+        && isOptionalString(data, 'displayName', 120)
+        && isOptionalString(data, 'emergencyRegion', 40)
+        && isOptionalNumberInRange(data, 'age', 0, 130)
+        && isOptionalString(data, 'biologicalSex', 30)
+        && isOptionalNumberInRange(data, 'heightCm', 0, 300)
+        && isOptionalNumberInRange(data, 'weightKg', 0, 500)
+        && isOptionalString(data, 'bloodGroup', 10)
+        && isOptionalStringList(data, 'conditions', 30)
+        && isOptionalStringList(data, 'allergies', 30)
+        && isOptionalStringList(data, 'medications', 40)
+        && isOptionalStringList(data, 'surgeries', 30)
+        && isOptionalStringList(data, 'familyHistory', 30)
+        && isOptionalString(data, 'emergencyContact', 160)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMedicalAssessment(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'kind', 'title', 'summary', 'urgencyLevel',
+          'allowAiAccess', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'kind', 'title', 'summary', 'urgencyLevel',
+          'findings', 'possibleExplanations', 'warningSigns', 'nextSteps',
+          'doctorQuestions', 'metadata', 'allowAiAccess', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.kind in ['symptom', 'image', 'video', 'risk', 'medication', 'consultation', 'lab']
+        && isStringOfSize(data.title, 1, 160)
+        && isStringOfSize(data.summary, 0, 12000)
+        && data.urgencyLevel in ['routine', 'soon', 'urgent', 'emergency']
+        && isOptionalStringList(data, 'findings', 25)
+        && isOptionalStringList(data, 'possibleExplanations', 20)
+        && isOptionalStringList(data, 'warningSigns', 20)
+        && isOptionalStringList(data, 'nextSteps', 20)
+        && isOptionalStringList(data, 'doctorQuestions', 20)
+        && (!('metadata' in data) || (data.metadata is map && data.metadata.size() <= 20))
+        && data.allowAiAccess is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHealthRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'category', 'recordDate', 'summary',
+          'allowAiAccess', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'category', 'recordDate', 'fileName', 'mimeType',
+          'summary', 'extractedMetrics', 'notes', 'allowAiAccess', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.title, 1, 160)
+        && data.category in [
+          'lab_report', 'prescription', 'imaging', 'consultation_note',
+          'assessment', 'vaccination', 'other'
+        ]
+        && isStringOfSize(data.recordDate, 1, 20)
+        && isOptionalString(data, 'fileName', 200)
+        && isOptionalString(data, 'mimeType', 100)
+        && isStringOfSize(data.summary, 0, 12000)
+        && (!('extractedMetrics' in data)
+          || (data.extractedMetrics is list
+            && data.extractedMetrics.size() <= 60
+            && (data.extractedMetrics.size() == 0 || data.extractedMetrics[0] is map)))
+        && isOptionalString(data, 'notes', 4000)
+        && data.allowAiAccess is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGeneratedMedicalReport(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'category', 'title', 'assessmentDate',
+          'aiObservations', 'disclaimer', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'category', 'title', 'assessmentDate', 'reason',
+          'patientSnapshot', 'reportedSymptoms', 'medicalHistory',
+          'documentReferences', 'aiObservations', 'possibleInterpretations',
+          'recommendations', 'warningSigns', 'limitations', 'disclaimer',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.category, 1, 100)
+        && isStringOfSize(data.title, 1, 160)
+        && isStringOfSize(data.assessmentDate, 1, 40)
+        && isOptionalString(data, 'reason', 600)
+        && isOptionalString(data, 'patientSnapshot', 2500)
+        && isOptionalString(data, 'reportedSymptoms', 3500)
+        && isOptionalString(data, 'medicalHistory', 3500)
+        && isOptionalStringList(data, 'documentReferences', 20)
+        && isStringOfSize(data.aiObservations, 0, 10000)
+        && isOptionalString(data, 'possibleInterpretations', 8000)
+        && isOptionalStringList(data, 'recommendations', 20)
+        && isOptionalStringList(data, 'warningSigns', 20)
+        && isOptionalString(data, 'limitations', 2500)
+        && isStringOfSize(data.disclaimer, 1, 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHealthVitalEntry(data, userId) {
+      return data.keys().hasAll(['ownerId', 'recordedDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'recordedDate', 'weightKg', 'systolicBp', 'diastolicBp',
+          'bloodGlucoseMgDl', 'heartRateBpm', 'sleepHours', 'waterLiters',
+          'activityMinutes', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.recordedDate, 1, 30)
+        && isOptionalNumberInRange(data, 'weightKg', 0, 500)
+        && isOptionalNumberInRange(data, 'systolicBp', 0, 300)
+        && isOptionalNumberInRange(data, 'diastolicBp', 0, 200)
+        && isOptionalNumberInRange(data, 'bloodGlucoseMgDl', 0, 1000)
+        && isOptionalNumberInRange(data, 'heartRateBpm', 0, 260)
+        && isOptionalNumberInRange(data, 'sleepHours', 0, 24)
+        && isOptionalNumberInRange(data, 'waterLiters', 0, 20)
+        && isOptionalNumberInRange(data, 'activityMinutes', 0, 1440)
+        && isOptionalString(data, 'notes', 500)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMedicalAppointment(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'doctorName', 'specialty', 'appointmentDate',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'doctorName', 'specialty', 'clinic',
+          'appointmentDate', 'reason', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.doctorName, 1, 120)
+        && isStringOfSize(data.specialty, 1, 100)
+        && isOptionalString(data, 'clinic', 160)
+        && isStringOfSize(data.appointmentDate, 1, 40)
+        && isOptionalString(data, 'reason', 500)
+        && data.status in ['upcoming', 'completed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMedicalChatMessage(data, userId) {
+      return data.keys().hasAll(['ownerId', 'role', 'content', 'urgencyLevel', 'createdAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'role', 'content', 'urgencyLevel', 'referencedRecordIds', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.role in ['user', 'assistant']
+        && isStringOfSize(data.content, 1, 16000)
+        && data.urgencyLevel in ['routine', 'soon', 'urgent', 'emergency']
+        && isOptionalStringList(data, 'referencedRecordIds', 20)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Document Studio Validation Blueprints ---
+    function isValidDocWorkspaceRoot(data, userId) {
+      return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalString(data, 'displayName', 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentFolder(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.name, 1, 80)
+        && isOptionalString(data, 'color', 30)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudioDocumentRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'format', 'mimeType', 'sizeBytes',
+          'sourceType', 'serverFileId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'format', 'mimeType', 'sizeBytes', 'folderId',
+          'sourceType', 'summary', 'serverFileId', 'historyNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.name, 1, 200)
+        && data.format in [
+          'pdf', 'docx', 'pptx', 'xlsx', 'txt', 'csv', 'rtf',
+          'md', 'html', 'json', 'xml', 'odt', 'ods', 'odp'
+        ]
+        && isStringOfSize(data.mimeType, 1, 140)
+        && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 104857600
+        && isOptionalString(data, 'folderId', 128)
+        && data.sourceType in ['generated', 'uploaded', 'converted', 'edited', 'chat_export', 'template']
+        && isOptionalString(data, 'summary', 2000)
+        && isValidId(data.serverFileId)
+        && isOptionalStringList(data, 'historyNotes', 25)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Music Studio Validation Blueprints ---
+    function isValidMusicWorkspaceRoot(data, userId) {
+      return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalString(data, 'displayName', 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMusicFolder(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'color', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.name, 1, 80)
+        && isOptionalString(data, 'color', 30)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMusicProjectRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'format', 'sourceType', 'serverTrackId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'genre', 'mood', 'bpm', 'musicalKey', 'durationSec',
+          'format', 'sourceType', 'folderId', 'serverTrackId', 'lyrics', 'notes',
+          'versionNotes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.title, 1, 200)
+        && isOptionalString(data, 'genre', 80)
+        && isOptionalString(data, 'mood', 80)
+        && isOptionalNumberInRange(data, 'bpm', 30, 300)
+        && isOptionalString(data, 'musicalKey', 30)
+        && isOptionalNumberInRange(data, 'durationSec', 0, 3600)
+        && data.format in ['mp3', 'wav', 'flac', 'ogg', 'm4a', 'mid', 'mp4']
+        && data.sourceType in [
+          'lyria', 'composition', 'vocals', 'instrument', 'beat', 'sfx',
+          'remix', 'mastered', 'edited', 'recording', 'uploaded', 'lyrics'
+        ]
+        && isOptionalString(data, 'folderId', 128)
+        && isValidId(data.serverTrackId)
+        && isOptionalString(data, 'lyrics', 12000)
+        && isOptionalString(data, 'notes', 2000)
+        && isOptionalStringList(data, 'versionNotes', 25)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Resume Studio Validation Blueprints ---
+    function isValidResumeWorkspaceRoot(data, userId) {
+      return data.keys().hasAll(['ownerId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'displayName', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isOptionalString(data, 'displayName', 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidResumeRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'roleCategory', 'personal', 'summary',
+          'education', 'experience', 'projects', 'skills', 'certifications',
+          'additionalSections', 'sectionOrder', 'style', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'roleCategory', 'targetRole', 'targetCompany',
+          'personal', 'summary', 'education', 'experience', 'projects',
+          'skills', 'certifications', 'additionalSections', 'sectionOrder',
+          'style', 'atsScore', 'versionHistory', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.title, 1, 160)
+        && data.roleCategory in [
+          'General', 'Software Engineer', 'Backend Developer', 'Frontend Developer',
+          'Full-Stack Developer', 'Data Analyst', 'AI/ML Engineer', 'Cybersecurity',
+          'Cloud Engineer', 'Business Analyst', 'Researcher', 'Company-Specific'
+        ]
+        && isOptionalString(data, 'targetRole', 140)
+        && isOptionalString(data, 'targetCompany', 140)
+        && data.personal is map && data.personal.size() <= 12
+        && isStringOfSize(data.summary, 0, 3000)
+        && data.education is list && data.education.size() <= 15 && (data.education.size() == 0 || data.education[0] is map)
+        && data.experience is list && data.experience.size() <= 25 && (data.experience.size() == 0 || data.experience[0] is map)
+        && data.projects is list && data.projects.size() <= 25 && (data.projects.size() == 0 || data.projects[0] is map)
+        && data.skills is map && data.skills.size() <= 10
+        && data.certifications is list && data.certifications.size() <= 30 && (data.certifications.size() == 0 || data.certifications[0] is map)
+        && data.additionalSections is list && data.additionalSections.size() <= 15 && (data.additionalSections.size() == 0 || data.additionalSections[0] is map)
+        && isBoundedStringList(data.sectionOrder, 12)
+        && data.style is map && data.style.size() <= 12
+        && isOptionalNumberInRange(data, 'atsScore', 0, 100)
+        && (!('versionHistory' in data) || (data.versionHistory is list && data.versionHistory.size() <= 30 && (data.versionHistory.size() == 0 || data.versionHistory[0] is map)))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCoverLetterRecord(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'tone', 'content', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'companyName', 'targetRole', 'tone',
+          'content', 'resumeId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isStringOfSize(data.title, 1, 180)
+        && isOptionalString(data, 'companyName', 140)
+        && isOptionalString(data, 'targetRole', 140)
+        && data.tone in ['professional', 'formal', 'concise', 'confident', 'entry_level']
+        && isStringOfSize(data.content, 1, 12000)
+        && isOptionalString(data, 'resumeId', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules: Medical Assistance (Strict Owner-Only PHI Isolation) ---
+    match /medicalUsers/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidMedicalProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidMedicalProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'consentAccepted', 'shareHealthProfileWithAi',
+          'emergencyRegion', 'age', 'biologicalSex', 'heightCm', 'weightKg',
+          'bloodGroup', 'conditions', 'allergies', 'medications', 'surgeries',
+          'familyHistory', 'emergencyContact', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      match /assessments/{assessmentId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(assessmentId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(assessmentId)
+          && isValidMedicalAssessment(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMedicalRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(assessmentId)
+          && isValidMedicalAssessment(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['allowAiAccess', 'title', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(assessmentId);
+      }
+
+      match /records/{recordId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(recordId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(recordId)
+          && isValidHealthRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMedicalRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(recordId)
+          && isValidHealthRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'recordDate', 'notes', 'allowAiAccess', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(recordId);
+      }
+
+      match /reports/{reportId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(reportId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(reportId)
+          && isValidGeneratedMedicalReport(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMedicalRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(reportId)
+          && isValidGeneratedMedicalReport(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'reason', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(reportId);
+      }
+
+      match /vitals/{vitalId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(vitalId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(vitalId)
+          && isValidHealthVitalEntry(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMedicalRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(vitalId)
+          && isValidHealthVitalEntry(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'recordedDate', 'weightKg', 'systolicBp', 'diastolicBp',
+            'bloodGlucoseMgDl', 'heartRateBpm', 'sleepHours', 'waterLiters',
+            'activityMinutes', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(vitalId);
+      }
+
+      match /appointments/{appointmentId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(appointmentId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(appointmentId)
+          && isValidMedicalAppointment(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMedicalRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(appointmentId)
+          && isValidMedicalAppointment(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existing().status == 'upcoming'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'doctorName', 'specialty', 'clinic', 'appointmentDate', 'reason', 'status', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(appointmentId);
+      }
+
+      match /chatMessages/{messageId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(messageId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(messageId)
+          && isValidMedicalChatMessage(incoming(), userId)
+          && incoming().createdAt == request.time
+          && hasMedicalRoot(userId);
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(messageId);
+      }
+    }
+
+    // --- Collection Rules: Metis Document Studio (Strict Owner-Only Isolation) ---
+    match /docUsers/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocWorkspaceRoot(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidDocWorkspaceRoot(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      match /folders/{folderId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(folderId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(folderId)
+          && isValidDocumentFolder(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasDocRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(folderId)
+          && isValidDocumentFolder(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(folderId);
+      }
+
+      match /documents/{docId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(docId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(docId)
+          && isValidStudioDocumentRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasDocRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(docId)
+          && isValidStudioDocumentRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'folderId', 'summary', 'sizeBytes', 'serverFileId', 'historyNotes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(docId);
+      }
+    }
+
+    // --- Collection Rules: Metis Music Studio (Strict Owner-Only Isolation) ---
+    match /musicUsers/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidMusicWorkspaceRoot(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidMusicWorkspaceRoot(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      match /folders/{folderId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(folderId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(folderId)
+          && isValidMusicFolder(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMusicRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(folderId)
+          && isValidMusicFolder(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(folderId);
+      }
+
+      match /projects/{projectId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(projectId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(projectId)
+          && isValidMusicProjectRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMusicRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(projectId)
+          && isValidMusicProjectRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'genre', 'mood', 'bpm', 'musicalKey', 'durationSec',
+            'folderId', 'serverTrackId', 'lyrics', 'notes', 'versionNotes', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(projectId);
+      }
+    }
+
+    // --- Collection Rules: Metis Resume Studio (Strict Owner-Only PII Isolation) ---
+    match /resumeUsers/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidResumeWorkspaceRoot(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidResumeWorkspaceRoot(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      match /resumes/{resumeId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(resumeId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(resumeId)
+          && isValidResumeRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasResumeRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(resumeId)
+          && isValidResumeRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'roleCategory', 'targetRole', 'targetCompany',
+            'personal', 'summary', 'education', 'experience', 'projects',
+            'skills', 'certifications', 'additionalSections', 'sectionOrder',
+            'style', 'atsScore', 'versionHistory', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(resumeId);
+      }
+
+      match /coverLetters/{letterId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(letterId);
+        allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(letterId)
+          && isValidCoverLetterRecord(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasResumeRoot(userId);
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(letterId)
+          && isValidCoverLetterRecord(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'companyName', 'targetRole', 'tone', 'content', 'resumeId', 'updatedAt'
+          ]);
+        allow delete: if isVerifiedOwner(userId) && isValidId(letterId);
+      }
+    }
+  }
+}

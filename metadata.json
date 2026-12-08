@@ -1,0 +1,6 @@
+{
+  "name": "Metis",
+  "description": "Metis is an advanced multimodal generative AI studio for streaming dialogue, speech synthesis, music composition, image generation and editing, video creation, and deep multimodal analysis.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

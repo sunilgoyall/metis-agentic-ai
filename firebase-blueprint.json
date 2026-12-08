@@ -1,0 +1,365 @@
+{
+  "entities": {
+    "MedicalProfile": {
+      "title": "MedicalProfile",
+      "description": "Consent-based personal health profile isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "consentAccepted": { "type": "boolean" },
+        "shareHealthProfileWithAi": { "type": "boolean" },
+        "emergencyRegion": { "type": "string", "maxLength": 40 },
+        "age": { "type": "number" },
+        "biologicalSex": { "type": "string", "maxLength": 30 },
+        "heightCm": { "type": "number" },
+        "weightKg": { "type": "number" },
+        "bloodGroup": { "type": "string", "maxLength": 10 },
+        "conditions": { "type": "array" },
+        "allergies": { "type": "array" },
+        "medications": { "type": "array" },
+        "surgeries": { "type": "array" },
+        "familyHistory": { "type": "array" },
+        "emergencyContact": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "consentAccepted", "shareHealthProfileWithAi", "createdAt", "updatedAt"]
+    },
+    "MedicalAssessment": {
+      "title": "MedicalAssessment",
+      "description": "Stored AI medical assessment (symptom, image, video, risk, medication, lab, or consultation).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kind": { "type": "string", "enum": ["symptom", "image", "video", "risk", "medication", "consultation", "lab"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 12000 },
+        "urgencyLevel": { "type": "string", "enum": ["routine", "soon", "urgent", "emergency"] },
+        "findings": { "type": "array" },
+        "possibleExplanations": { "type": "array" },
+        "warningSigns": { "type": "array" },
+        "nextSteps": { "type": "array" },
+        "doctorQuestions": { "type": "array" },
+        "metadata": { "type": "object" },
+        "allowAiAccess": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kind", "title", "summary", "urgencyLevel", "allowAiAccess", "createdAt", "updatedAt"]
+    },
+    "HealthRecord": {
+      "title": "HealthRecord",
+      "description": "Private personal health record such as lab report, prescription, or consultation note with explicit AI access toggle.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["lab_report", "prescription", "imaging", "consultation_note", "assessment", "vaccination", "other"] },
+        "recordDate": { "type": "string", "maxLength": 20 },
+        "fileName": { "type": "string", "maxLength": 200 },
+        "mimeType": { "type": "string", "maxLength": 100 },
+        "summary": { "type": "string", "maxLength": 12000 },
+        "extractedMetrics": { "type": "array" },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "allowAiAccess": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "category", "recordDate", "summary", "allowAiAccess", "createdAt", "updatedAt"]
+    },
+    "GeneratedMedicalReport": {
+      "title": "GeneratedMedicalReport",
+      "description": "Structured AI-generated informational medical report with mandatory non-diagnostic disclaimer.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "assessmentDate": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 600 },
+        "patientSnapshot": { "type": "string", "maxLength": 2500 },
+        "reportedSymptoms": { "type": "string", "maxLength": 3500 },
+        "medicalHistory": { "type": "string", "maxLength": 3500 },
+        "documentReferences": { "type": "array" },
+        "aiObservations": { "type": "string", "maxLength": 10000 },
+        "possibleInterpretations": { "type": "string", "maxLength": 8000 },
+        "recommendations": { "type": "array" },
+        "warningSigns": { "type": "array" },
+        "limitations": { "type": "string", "maxLength": 2500 },
+        "disclaimer": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "category", "title", "assessmentDate", "aiObservations", "disclaimer", "createdAt", "updatedAt"]
+    },
+    "HealthVitalEntry": {
+      "title": "HealthVitalEntry",
+      "description": "Optional user-logged health vitals and lifestyle measurements for longitudinal charts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recordedDate": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "weightKg": { "type": "number" },
+        "systolicBp": { "type": "number" },
+        "diastolicBp": { "type": "number" },
+        "bloodGlucoseMgDl": { "type": "number" },
+        "heartRateBpm": { "type": "number" },
+        "sleepHours": { "type": "number" },
+        "waterLiters": { "type": "number" },
+        "activityMinutes": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "recordedDate", "createdAt", "updatedAt"]
+    },
+    "MedicalAppointment": {
+      "title": "MedicalAppointment",
+      "description": "Upcoming or past doctor appointments tracked in Metis Health.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "doctorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "specialty": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "clinic": { "type": "string", "maxLength": 160 },
+        "appointmentDate": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["upcoming", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "doctorName", "specialty", "appointmentDate", "status", "createdAt", "updatedAt"]
+    },
+    "MedicalChatMessage": {
+      "title": "MedicalChatMessage",
+      "description": "Private healthcare chatbot conversation turns isolated from general Metis dialogues.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 16000 },
+        "urgencyLevel": { "type": "string", "enum": ["routine", "soon", "urgent", "emergency"] },
+        "referencedRecordIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "content", "urgencyLevel", "createdAt"]
+    },
+    "DocWorkspaceRoot": {
+      "title": "DocWorkspaceRoot",
+      "description": "Private Document Studio workspace root isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "createdAt", "updatedAt"]
+    },
+    "DocumentFolder": {
+      "title": "DocumentFolder",
+      "description": "User-created folder for organizing documents inside Metis Document Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "createdAt", "updatedAt"]
+    },
+    "StudioDocumentRecord": {
+      "title": "StudioDocumentRecord",
+      "description": "Persistent metadata and history for a document created, uploaded, edited, converted, or exported in Metis Document Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "format": { "type": "string", "enum": ["pdf", "docx", "pptx", "xlsx", "txt", "csv", "rtf", "md", "html", "json", "xml", "odt", "ods", "odp"] },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "sizeBytes": { "type": "number" },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "sourceType": { "type": "string", "enum": ["generated", "uploaded", "converted", "edited", "chat_export", "template"] },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "serverFileId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "historyNotes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "format", "mimeType", "sizeBytes", "sourceType", "serverFileId", "createdAt", "updatedAt"]
+    },
+    "MusicWorkspaceRoot": {
+      "title": "MusicWorkspaceRoot",
+      "description": "Private Music Studio workspace root isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "createdAt", "updatedAt"]
+    },
+    "MusicFolder": {
+      "title": "MusicFolder",
+      "description": "User-created folder for organizing songs, stems, and unfinished projects in Metis Music Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "color": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "createdAt", "updatedAt"]
+    },
+    "MusicProjectRecord": {
+      "title": "MusicProjectRecord",
+      "description": "Persistent metadata, musical parameters, lyrics, and version notes for a project in Metis Music Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "genre": { "type": "string", "maxLength": 80 },
+        "mood": { "type": "string", "maxLength": 80 },
+        "bpm": { "type": "number" },
+        "musicalKey": { "type": "string", "maxLength": 30 },
+        "durationSec": { "type": "number" },
+        "format": { "type": "string", "enum": ["mp3", "wav", "flac", "ogg", "m4a", "mid", "mp4"] },
+        "sourceType": { "type": "string", "enum": ["lyria", "composition", "vocals", "instrument", "beat", "sfx", "remix", "mastered", "edited", "recording", "uploaded", "lyrics"] },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "serverTrackId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "lyrics": { "type": "string", "maxLength": 12000 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "versionNotes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "format", "sourceType", "serverTrackId", "createdAt", "updatedAt"]
+    },
+    "ResumeWorkspaceRoot": {
+      "title": "ResumeWorkspaceRoot",
+      "description": "Private Resume Studio workspace root isolated per authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "createdAt", "updatedAt"]
+    },
+    "ResumeRecord": {
+      "title": "ResumeRecord",
+      "description": "Private persistent resume version stored as native Firestore Maps and Lists isolated per user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "roleCategory": { "type": "string", "enum": ["General", "Software Engineer", "Backend Developer", "Frontend Developer", "Full-Stack Developer", "Data Analyst", "AI/ML Engineer", "Cybersecurity", "Cloud Engineer", "Business Analyst", "Researcher", "Company-Specific"] },
+        "targetRole": { "type": "string", "maxLength": 140 },
+        "targetCompany": { "type": "string", "maxLength": 140 },
+        "personal": { "type": "object" },
+        "summary": { "type": "string", "maxLength": 3000 },
+        "education": { "type": "array" },
+        "experience": { "type": "array" },
+        "projects": { "type": "array" },
+        "skills": { "type": "object" },
+        "certifications": { "type": "array" },
+        "additionalSections": { "type": "array" },
+        "sectionOrder": { "type": "array" },
+        "style": { "type": "object" },
+        "atsScore": { "type": "number" },
+        "versionHistory": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "roleCategory", "personal", "summary", "education", "experience", "projects", "skills", "certifications", "additionalSections", "sectionOrder", "style", "createdAt", "updatedAt"]
+    },
+    "CoverLetterRecord": {
+      "title": "CoverLetterRecord",
+      "description": "Private persistent cover letter created in Metis Resume Studio.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "companyName": { "type": "string", "maxLength": 140 },
+        "targetRole": { "type": "string", "maxLength": 140 },
+        "tone": { "type": "string", "enum": ["professional", "formal", "concise", "confident", "entry_level"] },
+        "content": { "type": "string", "minLength": 1, "maxLength": 12000 },
+        "resumeId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "tone", "content", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/medicalUsers/{userId}": {
+      "schema": { "$ref": "#/entities/MedicalProfile" },
+      "description": "User's private personal health profile and consent preferences."
+    },
+    "/medicalUsers/{userId}/assessments/{assessmentId}": {
+      "schema": { "$ref": "#/entities/MedicalAssessment" },
+      "description": "User's private AI medical assessments across symptoms, imaging, video, risk, lab, and medication tools."
+    },
+    "/medicalUsers/{userId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/HealthRecord" },
+      "description": "User's private Personal Health Records with explicit per-document AI authorization toggles."
+    },
+    "/medicalUsers/{userId}/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/GeneratedMedicalReport" },
+      "description": "User's private AI-generated structured medical reports."
+    },
+    "/medicalUsers/{userId}/vitals/{vitalId}": {
+      "schema": { "$ref": "#/entities/HealthVitalEntry" },
+      "description": "User's longitudinal health tracking measurements (BP, glucose, weight, heart rate, sleep, water, activity)."
+    },
+    "/medicalUsers/{userId}/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/MedicalAppointment" },
+      "description": "User's scheduled and completed medical appointments."
+    },
+    "/medicalUsers/{userId}/chatMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/MedicalChatMessage" },
+      "description": "User's private Metis Medical AI chatbot conversation messages."
+    },
+    "/docUsers/{userId}": {
+      "schema": { "$ref": "#/entities/DocWorkspaceRoot" },
+      "description": "User's private Document Studio workspace root."
+    },
+    "/docUsers/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/DocumentFolder" },
+      "description": "User's private folders inside Metis Document Studio."
+    },
+    "/docUsers/{userId}/documents/{docId}": {
+      "schema": { "$ref": "#/entities/StudioDocumentRecord" },
+      "description": "User's private persisted Document Studio files metadata and version history."
+    },
+    "/musicUsers/{userId}": {
+      "schema": { "$ref": "#/entities/MusicWorkspaceRoot" },
+      "description": "User's private Music Studio workspace root."
+    },
+    "/musicUsers/{userId}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/MusicFolder" },
+      "description": "User's private folders inside Metis Music Studio."
+    },
+    "/musicUsers/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/MusicProjectRecord" },
+      "description": "User's private persisted Music Studio tracks, compositions, lyrics, and project metadata."
+    },
+    "/resumeUsers/{userId}": {
+      "schema": { "$ref": "#/entities/ResumeWorkspaceRoot" },
+      "description": "User's private Resume Studio workspace root."
+    },
+    "/resumeUsers/{userId}/resumes/{resumeId}": {
+      "schema": { "$ref": "#/entities/ResumeRecord" },
+      "description": "User's private saved resumes with contact PII, sections, styling, and version history."
+    },
+    "/resumeUsers/{userId}/coverLetters/{letterId}": {
+      "schema": { "$ref": "#/entities/CoverLetterRecord" },
+      "description": "User's private saved cover letters."
+    }
+  }
+}

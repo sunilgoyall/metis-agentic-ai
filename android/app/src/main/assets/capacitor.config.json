@@ -1,0 +1,22 @@
+{
+	"appId": "com.metis.studio",
+	"appName": "Metis",
+	"webDir": "dist",
+	"backgroundColor": "#0B0D10",
+	"android": {
+		"backgroundColor": "#0B0D10",
+		"allowMixedContent": false,
+		"captureInput": true,
+		"webContentsDebuggingEnabled": false
+	},
+	"server": {
+		"androidScheme": "https",
+		"allowNavigation": [
+			"*.run.app",
+			"*.vercel.app",
+			"*.firebaseapp.com",
+			"*.googleapis.com",
+			"accounts.google.com"
+		]
+	}
+}

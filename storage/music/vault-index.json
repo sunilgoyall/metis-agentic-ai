@@ -1,0 +1,26 @@
+{
+  "folders": [
+    {
+      "id": "mfolder_all",
+      "name": "My Creations",
+      "color": "#1D4ED8",
+      "createdAt": 1796536583724,
+      "updatedAt": 1796536583724
+    },
+    {
+      "id": "mfolder_beats",
+      "name": "Beats & Stems",
+      "color": "#06B6D4",
+      "createdAt": 1796536583724,
+      "updatedAt": 1796536583724
+    },
+    {
+      "id": "mfolder_vocals",
+      "name": "Vocals & Lyrics",
+      "color": "#0284C7",
+      "createdAt": 1796536583724,
+      "updatedAt": 1796536583724
+    }
+  ],
+  "tracks": []
+}
