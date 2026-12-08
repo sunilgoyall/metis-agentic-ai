@@ -24,6 +24,7 @@ import {
   lookupMedicationInfo,
   runHealthRiskAssessment,
   sendMedicalChatMessage,
+  streamMedicalChatMessage,
 } from "../../lib/medicalApi";
 import { downloadMedicalReportPdf } from "../../lib/medicalPdf";
 import {
@@ -592,6 +593,7 @@ export function MedicalAiChatView({
 }) {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [streamingReply, setStreamingReply] = useState("");
   const [emergencyBanner, setEmergencyBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -603,13 +605,14 @@ export function MedicalAiChatView({
       top: scrollRef.current.scrollHeight,
       behavior: "smooth",
     });
-  }, [messages.length, sending]);
+  }, [messages.length, sending, streamingReply]);
 
   const handleSend = async (customPrompt?: string) => {
     const text = (customPrompt ?? input).trim();
     if (!text || sending) return;
     setInput("");
     setError(null);
+    setStreamingReply("");
     setSending(true);
     try {
       await onAppendMessage({
@@ -619,27 +622,57 @@ export function MedicalAiChatView({
         referencedRecordIds: authorizedRecords.map((r) => r.id),
       });
 
-      const resp = await sendMedicalChatMessage({
-        message: text,
-        history: messages.slice(-10).map((m) => ({
-          role: m.role,
-          content: m.content,
-        })),
-        profileContext: profile?.shareHealthProfileWithAi
-          ? `${buildPatientSnapshot(profile)}\n${buildMedicalHistoryString(profile)}`
-          : "",
-        authorizedRecords: authorizedRecords.map((r) => ({
-          title: r.title,
-          category: r.category,
-          recordDate: r.recordDate,
-          summary: r.summary,
-        })),
-      });
+      const resp = await streamMedicalChatMessage(
+        {
+          message: text,
+          history: messages.slice(-10).map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          profileContext: profile?.shareHealthProfileWithAi
+            ? `${buildPatientSnapshot(profile)}\n${buildMedicalHistoryString(profile)}`
+            : "",
+          authorizedRecords: authorizedRecords.map((r) => ({
+            title: r.title,
+            category: r.category,
+            recordDate: r.recordDate,
+            summary: r.summary,
+          })),
+        },
+        {
+          onChunk: (delta) => {
+            setStreamingReply((prev) => prev + delta);
+          },
+          onMeta: (meta) => {
+            if (meta.emergencyAlert || meta.urgencyLevel === "emergency") {
+              setEmergencyBanner(meta.emergencyGuidance);
+            }
+          },
+        }
+      ).catch(() =>
+        sendMedicalChatMessage({
+          message: text,
+          history: messages.slice(-10).map((m) => ({
+            role: m.role,
+            content: m.content,
+          })),
+          profileContext: profile?.shareHealthProfileWithAi
+            ? `${buildPatientSnapshot(profile)}\n${buildMedicalHistoryString(profile)}`
+            : "",
+          authorizedRecords: authorizedRecords.map((r) => ({
+            title: r.title,
+            category: r.category,
+            recordDate: r.recordDate,
+            summary: r.summary,
+          })),
+        })
+      );
 
       if (resp.emergencyAlert || resp.urgencyLevel === "emergency") {
         setEmergencyBanner(resp.emergencyGuidance);
       }
 
+      setStreamingReply("");
       await onAppendMessage({
         role: "assistant",
         content: resp.reply,
@@ -649,6 +682,7 @@ export function MedicalAiChatView({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Medical chat failed.");
     } finally {
+      setStreamingReply("");
       setSending(false);
     }
   };
@@ -743,7 +777,18 @@ export function MedicalAiChatView({
               </div>
             ))
           )}
-          {sending && (
+          {sending && streamingReply && (
+            <div className="flex justify-start">
+              <div className="max-w-[85%] rounded-xl px-4 py-3 text-sm leading-relaxed bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100">
+                <div className="prose prose-sm dark:prose-invert max-w-none prose-p:my-1.5 prose-ul:my-1.5">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {streamingReply}
+                  </ReactMarkdown>
+                </div>
+              </div>
+            </div>
+          )}
+          {sending && !streamingReply && (
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1D4ED8]" />
               <span>Metis Health is reviewing your question...</span>

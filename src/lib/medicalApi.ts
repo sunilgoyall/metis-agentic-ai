@@ -259,6 +259,132 @@ export async function sendMedicalChatMessage(payload: {
   }>(res, "Medical AI chat failed.");
 }
 
+export async function streamMedicalChatMessage(
+  payload: {
+    message: string;
+    history: Array<{ role: "user" | "assistant"; content: string }>;
+    profileContext: string;
+    authorizedRecords: Array<{
+      title: string;
+      category: string;
+      recordDate: string;
+      summary: string;
+    }>;
+  },
+  callbacks: {
+    onChunk: (delta: string) => void;
+    onMeta?: (meta: {
+      urgencyLevel: UrgencyLevel;
+      emergencyAlert: boolean;
+      emergencyGuidance: string;
+    }) => void;
+  },
+  signal?: AbortSignal
+): Promise<{
+  reply: string;
+  urgencyLevel: UrgencyLevel;
+  emergencyAlert: boolean;
+  emergencyGuidance: string;
+}> {
+  const res = await fetch(apiUrl("/api/medical/chat-stream"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      clientTimeZone: getClientTimeZone(),
+    }),
+    signal,
+  });
+
+  if (res.status === 404 || !res.body) {
+    const fallback = await sendMedicalChatMessage(payload);
+    if (fallback.reply) callbacks.onChunk(fallback.reply);
+    callbacks.onMeta?.({
+      urgencyLevel: fallback.urgencyLevel,
+      emergencyAlert: fallback.emergencyAlert,
+      emergencyGuidance: fallback.emergencyGuidance,
+    });
+    return fallback;
+  }
+
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text || "Medical AI chat failed.");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let fullReply = "";
+  let urgencyLevel: UrgencyLevel = "routine";
+  let emergencyAlert = false;
+  let emergencyGuidance = "";
+
+  const processBlock = (block: string) => {
+    const dataLines = block
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim());
+    if (dataLines.length === 0) return;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+    if (parsed.type === "chunk" && typeof parsed.text === "string") {
+      fullReply += parsed.text;
+      callbacks.onChunk(parsed.text);
+    } else if (parsed.type === "meta" || parsed.type === "done") {
+      if (typeof parsed.urgencyLevel === "string") {
+        urgencyLevel = parsed.urgencyLevel as UrgencyLevel;
+      }
+      if (typeof parsed.emergencyAlert === "boolean") {
+        emergencyAlert = parsed.emergencyAlert;
+      }
+      if (typeof parsed.emergencyGuidance === "string") {
+        emergencyGuidance = parsed.emergencyGuidance;
+      }
+      if (parsed.type === "meta") {
+        callbacks.onMeta?.({
+          urgencyLevel,
+          emergencyAlert,
+          emergencyGuidance,
+        });
+      }
+      if (
+        parsed.type === "done" &&
+        typeof parsed.reply === "string" &&
+        !fullReply
+      ) {
+        fullReply = parsed.reply;
+        callbacks.onChunk(parsed.reply);
+      }
+    } else if (parsed.type === "error") {
+      throw new Error(String(parsed.message || "Medical AI chat failed."));
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      if (block.trim()) processBlock(block);
+    }
+  }
+  if (buffer.trim()) processBlock(buffer);
+
+  return {
+    reply: fullReply.trim(),
+    urgencyLevel,
+    emergencyAlert,
+    emergencyGuidance,
+  };
+}
+
 export async function runHealthRiskAssessment(payload: {
   age?: number;
   biologicalSex?: string;

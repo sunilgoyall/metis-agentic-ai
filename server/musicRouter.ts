@@ -86,10 +86,10 @@ function getMusicTtsClient(): GoogleGenAI {
 }
 
 const MUSIC_TEXT_MODELS = [
-  "gemini-3.1-flash-lite",
-  "gemini-4-hydrogen",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.1-flash-lite",
 ];
 
 function wrapPcmToWavBuffer(pcmBuffer: Buffer, sampleRate = 24000, numChannels = 1, bitsPerSample = 16): Buffer {
@@ -148,6 +148,9 @@ async function runMusicJsonAi<T>(
             "You are Metis Music Studio's master composer, arranger, and audio engineer. Output valid, musically rich, original compositions with accurate note names (like C4, D#4, F3), realistic rhythms, and zero copyrighted reproductions.",
           responseMimeType: "application/json",
           responseSchema,
+          ...(model.startsWith("gemini-2.5")
+            ? { thinkingConfig: { thinkingBudget: 0 } }
+            : {}),
         },
       });
       return parseSafeJson<T>((resp.text || "{}").trim());
@@ -173,6 +176,9 @@ async function runMusicTextAi(
           systemInstruction:
             systemInstruction ||
             "You are Metis Music Studio's creative songwriter, music theorist, and production advisor. Produce original, expressive, well-structured responses.",
+          ...(model.startsWith("gemini-2.5")
+            ? { thinkingConfig: { thinkingBudget: 0 } }
+            : {}),
         },
       });
       return (resp.text || "").trim();

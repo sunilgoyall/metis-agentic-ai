@@ -743,6 +743,13 @@ function buildFastConfig(
   model: string,
   level: "minimal" | "low" = "minimal"
 ): Record<string, unknown> {
+  if (model.startsWith("gemini-2.5")) {
+    return {
+      thinkingConfig: {
+        thinkingBudget: 0,
+      },
+    };
+  }
   if (model.startsWith("gemini-3")) {
     return {
       thinkingConfig: {
@@ -895,7 +902,37 @@ function resolveThinkingLevel(
   return undefined;
 }
 
+function buildThinkingConfigForModel(
+  model: string,
+  level?: string
+): Record<string, unknown> | undefined {
+  const normalized = (level || "auto").toUpperCase();
+  if (model.startsWith("gemini-2.5")) {
+    if (normalized === "MEDIUM") {
+      return { thinkingBudget: 2048 };
+    }
+    if (normalized === "HIGH" || normalized === "XHIGH") {
+      return { thinkingBudget: 8192 };
+    }
+    return { thinkingBudget: 0 };
+  }
+  const resolvedLevel = resolveThinkingLevel(model, level);
+  if (resolvedLevel) {
+    return { thinkingLevel: resolvedLevel };
+  }
+  return undefined;
+}
+
+const FAST_TEXT_CANDIDATES = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.1-flash-lite",
+] as const;
+
 const FREE_TEXT_MODELS = new Set([
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
   "gemini-3.1-flash-lite",
   "gemini-4-hydrogen",
 ]);
@@ -904,26 +941,23 @@ function resolveFreeTextModel(requested?: string): string {
   if (requested && FREE_TEXT_MODELS.has(requested)) {
     return requested;
   }
-  if (requested === "gemini-4-neon" || requested === "gemini-4-carbon") {
-    return "gemini-4-hydrogen";
-  }
-  return "gemini-3.1-flash-lite";
+  return "gemini-2.5-flash";
 }
 
 function buildTextCandidateList(primary: string): string[] {
   const resolved = resolveFreeTextModel(primary);
   const ordered =
-    resolved === "gemini-3.1-flash-lite"
+    resolved === "gemini-2.5-flash-lite"
       ? [
-          "gemini-3.5-flash-lite",
-          "gemini-3.5-flash",
-          "gemini-3.1-flash-lite",
+          "gemini-2.5-flash-lite",
+          "gemini-2.5-flash",
           "gemini-4-hydrogen",
+          "gemini-3.1-flash-lite",
         ]
       : [
+          "gemini-2.5-flash",
+          "gemini-2.5-flash-lite",
           "gemini-4-hydrogen",
-          "gemini-3.5-flash",
-          "gemini-3.5-flash-lite",
           "gemini-3.1-flash-lite",
         ];
   return filterFastCandidates(ordered);
@@ -953,10 +987,11 @@ async function synthesizeFastTtsClip(
   const primaryModel = preferQuality
     ? "gemini-3.8-flash-tts"
     : "gemini-3.8-flash-lite-tts";
-  const candidates = filterFastCandidates([
-    primaryModel,
-    "gemini-2.5-flash-preview-tts",
-  ]);
+  const candidates = filterFastCandidates(
+    process.env.VERCEL
+      ? ["gemini-2.5-flash-preview-tts", primaryModel]
+      : [primaryModel, "gemini-2.5-flash-preview-tts"]
+  );
 
   let lastErr: unknown = null;
   for (const model of candidates) {
@@ -1554,7 +1589,7 @@ export function buildApiRouter(): express.Router {
         allowSearch: boolean,
         allowUrl: boolean
       ) => {
-        const resolvedThinking = resolveThinkingLevel(
+        const thinkingCfg = buildThinkingConfigForModel(
           targetModel,
           thinkingLevel
         );
@@ -1572,8 +1607,8 @@ export function buildApiRouter(): express.Router {
         const cfg: Record<string, unknown> = {
           systemInstruction: combinedSystem,
         };
-        if (resolvedThinking) {
-          cfg.thinkingConfig = { thinkingLevel: resolvedThinking };
+        if (thinkingCfg) {
+          cfg.thinkingConfig = thinkingCfg;
         }
         const activeTools: Array<Record<string, unknown>> = [];
         if (allowSearch) activeTools.push({ googleSearch: {} });
@@ -1600,12 +1635,12 @@ export function buildApiRouter(): express.Router {
       if (useSearch || useUrlContext) {
         attempts.push(
           {
-            candidate: "gemini-3.5-flash-lite",
+            candidate: "gemini-2.5-flash",
             allowSearch: false,
             allowUrl: false,
           },
           {
-            candidate: "gemini-3.5-flash",
+            candidate: "gemini-2.5-flash-lite",
             allowSearch: false,
             allowUrl: false,
           }
@@ -1848,6 +1883,7 @@ export function buildApiRouter(): express.Router {
               model: candidate,
               contents: { parts },
               config: {
+                ...buildFastConfig(candidate),
                 systemInstruction: `${METIS_SYSTEM_PROMPT}\n\n${analyzeDateTimeContext}`,
               },
             })
@@ -1856,6 +1892,7 @@ export function buildApiRouter(): express.Router {
           break;
         } catch (err) {
           lastErr = err;
+          recordModelFailure(candidate, err);
           if (isFailoverError(err)) continue;
           throw err;
         }
@@ -1877,6 +1914,202 @@ export function buildApiRouter(): express.Router {
         error: formatted.message,
         needsPaidKey: formatted.needsPaidKey,
       });
+    } finally {
+      await cleanupFile(uploadedPath);
+    }
+  });
+
+  // 2b. Streaming Multimodal & Document Analyzer (SSE: words appear immediately)
+  router.post("/analyze-stream", upload.single("file"), async (req, res) => {
+    const uploadedPath = req.file?.path;
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      const { ai } = getAiClients();
+      const prompt = String(req.body?.prompt || "").trim();
+      const mode = String(req.body?.mode || "summary");
+      const requestedModel = String(req.body?.model || "gemini-2.5-flash");
+      const model = resolveFreeTextModel(requestedModel);
+
+      let historyTurns: Array<{ question: string; answer: string }> = [];
+      if (req.body?.history) {
+        try {
+          const parsed = JSON.parse(String(req.body.history));
+          if (Array.isArray(parsed)) {
+            historyTurns = parsed
+              .filter(
+                (t) =>
+                  t &&
+                  typeof t.question === "string" &&
+                  typeof t.answer === "string"
+              )
+              .slice(-6);
+          }
+        } catch {
+          // Ignore malformed history payload
+        }
+      }
+
+      const modeInstructions: Record<string, string> = {
+        summary:
+          "Produce an executive summary grounded strictly in the uploaded document or file: core thesis, key points, notable figures or dates, risks/gaps, and clear next-step takeaways.",
+        extract:
+          "Extract all structured facts, tables, metrics, entities, dates, action items, and key fields cleanly using well-formatted Markdown tables and structured sections.",
+        qa: "Answer the user's question directly and thoroughly, citing exact sections, slides, sheets, rows, or quotes from the uploaded file. If a detail is not present in the file, state that explicitly.",
+        deep: "Provide a comprehensive, well-structured multimodal breakdown covering primary subjects, subtle details, context, mood/tone, and actionable takeaways.",
+        creative:
+          "Critique the creative craft: composition, lighting, color theory, pacing, sound design, or narrative arc, followed by concrete editing suggestions.",
+        technical:
+          "Perform a rigorous technical inspection: architecture, formulas, code logic, anomalies, measurements, or document structure, flagging issues with exact references.",
+        accessibility:
+          "Produce concise WCAG-compliant alt text, an extended visual/audio description, and a clean verbatim transcript if speech or visible text is present.",
+      };
+
+      const parts: Array<Record<string, unknown>> = [];
+      let resolvedMimeType = "text/plain";
+
+      if (req.file) {
+        const mimeType = inferDocumentMimeType(
+          req.file.originalname,
+          req.file.mimetype
+        );
+        resolvedMimeType = mimeType;
+        const fileSize = req.file.size;
+
+        if (mimeType.startsWith("video/") || fileSize > 14 * 1024 * 1024) {
+          const uploaded = await uploadAndWaitForFile(
+            req.file.path,
+            mimeType,
+            ai
+          );
+          parts.push({
+            fileData: {
+              fileUri: uploaded.uri,
+              mimeType: uploaded.mimeType || mimeType,
+            },
+          });
+        } else {
+          const buf = await fs.promises.readFile(req.file.path);
+          parts.push({
+            inlineData: {
+              mimeType,
+              data: buf.toString("base64"),
+            },
+          });
+        }
+      } else if (req.body?.textContent) {
+        parts.push({
+          text: `Source Document:\n\n${String(req.body.textContent)}`,
+        });
+      }
+
+      if (parts.length === 0) {
+        sendEvent({
+          type: "error",
+          message:
+            "Please upload a document (PDF, DOCX, XLSX, PPTX), media file, or paste source text to analyze.",
+        });
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      const fileName = req.file?.originalname || "Inline Text";
+      sendEvent({
+        type: "meta",
+        fileName,
+        mimeType: resolvedMimeType,
+      });
+
+      const historyContext =
+        historyTurns.length > 0
+          ? `Prior Q&A on this file:\n${historyTurns
+              .map(
+                (t, idx) =>
+                  `Turn ${idx + 1} Q: ${t.question}\nTurn ${idx + 1} A: ${t.answer.slice(0, 800)}`
+              )
+              .join("\n\n")}`
+          : "";
+
+      const combinedPrompt = [
+        modeInstructions[mode] || modeInstructions.summary,
+        historyContext,
+        prompt ? `User Question / Focus: ${prompt}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      parts.push({ text: combinedPrompt });
+
+      const candidateModels = buildTextCandidateList(model);
+      const analyzeDateTimeContext = buildCurrentDateTimeContext(
+        req.body?.clientTimeZone
+      );
+
+      let usedModel = model;
+      let streamedSuccessfully = false;
+      let lastErr: unknown;
+
+      for (const candidate of candidateModels) {
+        let yieldedAny = false;
+        try {
+          const stream = await ai.models.generateContentStream({
+            model: candidate,
+            contents: { parts },
+            config: {
+              ...buildFastConfig(candidate),
+              systemInstruction: `${METIS_SYSTEM_PROMPT}\n\n${analyzeDateTimeContext}`,
+            },
+          });
+          for await (const chunk of stream) {
+            if (chunk.text) {
+              yieldedAny = true;
+              sendEvent({ type: "chunk", text: chunk.text });
+            }
+          }
+          if (!yieldedAny) {
+            lastErr = new Error("Model returned an empty analysis.");
+            continue;
+          }
+          usedModel = candidate;
+          streamedSuccessfully = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          recordModelFailure(candidate, err);
+          if (!yieldedAny && isFailoverError(err)) continue;
+          throw err;
+        }
+      }
+
+      if (!streamedSuccessfully) {
+        throw lastErr ?? new Error("Analysis request failed.");
+      }
+
+      sendEvent({
+        type: "done",
+        model: usedModel,
+        fileName,
+        mimeType: resolvedMimeType,
+      });
+      if (!res.writableEnded) res.end();
+    } catch (err) {
+      const formatted = formatApiError(err);
+      sendEvent({
+        type: "error",
+        message: formatted.message,
+        needsPaidKey: formatted.needsPaidKey,
+      });
+      if (!res.writableEnded) res.end();
     } finally {
       await cleanupFile(uploadedPath);
     }
@@ -1952,46 +2185,50 @@ export function buildApiRouter(): express.Router {
 
         let wavBase64 = "";
         let lastTtsErr: unknown = null;
-        try {
-          const response = await v1betaAi.models.generateContent({
-            model: "gemini-3.8-flash-tts",
-            contents: [{ role: "user", parts }],
-            config: {
-              responseModalities: ["AUDIO"],
-              speechConfig: dialogueSpeechConfig,
-            },
-          });
-          const inline = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
-          if (inline?.data) {
-            wavBase64 = ensureWavBase64(inline.data, inline.mimeType);
-          }
-        } catch (err) {
-          lastTtsErr = err;
-        }
+        const plainScript = lines
+          .map((line) => {
+            const isSecond = line.speaker === s2 || line.speaker === "speaker2";
+            const speakerLabel = isSecond ? s2 : s1;
+            return `${speakerLabel}: ${line.text.trim()}`;
+          })
+          .join("\n");
+        const dialogueModels = filterFastCandidates(
+          process.env.VERCEL
+            ? ["gemini-2.5-flash-preview-tts", "gemini-3.8-flash-tts"]
+            : ["gemini-3.8-flash-tts", "gemini-2.5-flash-preview-tts"]
+        );
 
-        if (!wavBase64) {
+        for (const ttsModel of dialogueModels) {
           try {
-            const plainScript = lines
-              .map((line) => {
-                const isSecond = line.speaker === s2 || line.speaker === "speaker2";
-                const speakerLabel = isSecond ? s2 : s1;
-                return `${speakerLabel}: ${line.text.trim()}`;
-              })
-              .join("\n");
-            const fallbackResp = await v1betaAi.models.generateContent({
-              model: "gemini-2.5-flash-preview-tts",
-              contents: [{ role: "user", parts: [{ text: `TTS the following conversation between ${s1} and ${s2}:\n${plainScript}` }] }],
+            const is25 = ttsModel === "gemini-2.5-flash-preview-tts";
+            const response = await v1betaAi.models.generateContent({
+              model: ttsModel,
+              contents: [
+                {
+                  role: "user",
+                  parts: is25
+                    ? [
+                        {
+                          text: `TTS the following conversation between ${s1} and ${s2}:\n${plainScript}`,
+                        },
+                      ]
+                    : parts,
+                },
+              ],
               config: {
                 responseModalities: ["AUDIO"],
                 speechConfig: dialogueSpeechConfig,
               },
             });
-            const inline = fallbackResp.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+            const inline =
+              response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
             if (inline?.data) {
               wavBase64 = ensureWavBase64(inline.data, inline.mimeType);
+              break;
             }
           } catch (err) {
             lastTtsErr = err;
+            recordModelFailure(ttsModel, err);
           }
         }
 
@@ -2189,11 +2426,8 @@ export function buildApiRouter(): express.Router {
       let transcriptText = "";
       let lastTranscribeErr: unknown = null;
       const orderedModels = filterFastCandidates([
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
+        ...FAST_TEXT_CANDIDATES,
         "gemini-3.5-transcribe",
-        "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen",
       ]);
       for (const model of orderedModels) {
         const client = model === "gemini-3.5-transcribe" ? v1betaAi : ai;
@@ -2274,13 +2508,14 @@ export function buildApiRouter(): express.Router {
 
       let response;
       let lastErr: unknown;
-      for (const candidate of ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]) {
+      for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
         try {
           response = await withRetry(() =>
             ai.models.generateContent({
               model: candidate,
               contents: { parts },
               config: {
+                ...buildFastConfig(candidate),
                 responseMimeType: "application/json",
                 responseSchema: {
                   type: Type.OBJECT,
@@ -2706,7 +2941,7 @@ export function buildApiRouter(): express.Router {
       if (sourceImage?.data && sourceImage?.mimeType) {
         let editResp;
         let lastErr: unknown;
-        for (const candidate of ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]) {
+        for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
           try {
             editResp = await withRetry(() =>
               ai.models.generateContent({
@@ -2732,6 +2967,7 @@ export function buildApiRouter(): express.Router {
                   ],
                 },
                 config: {
+                  ...buildFastConfig(candidate),
                   responseMimeType: "application/json",
                   responseSchema: {
                     type: Type.OBJECT,
@@ -2848,7 +3084,7 @@ export function buildApiRouter(): express.Router {
 
       let genResp;
       let lastErr: unknown;
-      for (const candidate of ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]) {
+      for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
         try {
           genResp = await withRetry(() =>
             ai.models.generateContent({
@@ -2864,6 +3100,7 @@ export function buildApiRouter(): express.Router {
                 `- Do NOT include any <script>, external image URLs, or text watermarks.`,
               ].join("\n"),
               config: {
+                ...buildFastConfig(candidate),
                 responseMimeType: "application/json",
                 responseSchema: {
                   type: Type.OBJECT,
@@ -2943,13 +3180,16 @@ export function buildApiRouter(): express.Router {
       ].join("\n");
 
       let enhanced = "";
-      for (const candidate of ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]) {
+      for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
         try {
           const resp = await withRetry(() =>
             ai.models.generateContent({
               model: candidate,
               contents: `User video idea: ${rawPrompt}`,
-              config: { systemInstruction: instruction },
+              config: {
+                ...buildFastConfig(candidate),
+                systemInstruction: instruction,
+              },
             })
           );
           if (resp.text?.trim()) {
@@ -3193,13 +3433,14 @@ export function buildApiRouter(): express.Router {
 
         let dirResp;
         let lastErr: unknown;
-        for (const candidate of ["gemini-3.1-flash-lite", "gemini-4-hydrogen"]) {
+        for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
           try {
             dirResp = await withRetry(() =>
               ai.models.generateContent({
                 model: candidate,
                 contents: { parts },
                 config: {
+                  ...buildFastConfig(candidate),
                   responseMimeType: "application/json",
                   responseSchema: {
                     type: Type.OBJECT,
@@ -3455,7 +3696,7 @@ export function buildApiRouter(): express.Router {
           }));
         if (searchActive) {
           turnAttempts.push({
-            candidate: "gemini-3.1-flash-lite",
+            candidate: "gemini-2.5-flash",
             enableSearch: false,
           });
         }
@@ -3471,6 +3712,7 @@ export function buildApiRouter(): express.Router {
                   typeof ai.models.generateContent
                 >[0]["contents"],
                 config: {
+                  ...buildFastConfig(attempt.candidate),
                   systemInstruction,
                   tools: buildAgentTools(attempt.enableSearch),
                   ...(attempt.enableSearch
@@ -3721,7 +3963,10 @@ export function buildApiRouter(): express.Router {
                   ],
                 },
               ] as Parameters<typeof ai.models.generateContent>[0]["contents"],
-              config: { systemInstruction },
+              config: {
+                ...buildFastConfig(activeModel),
+                systemInstruction,
+              },
             })
           );
           finalText = finalResp.text || "";
@@ -3751,6 +3996,7 @@ export function buildApiRouter(): express.Router {
                 "Return a concise 1-2 sentence reflectionSummary on what strategy worked best, and 1-2 NEW durable, non-duplicate memories (preferences, playbooks, or facts) worth keeping for future tasks.",
               ].join("\n\n"),
               config: {
+                ...buildFastConfig(activeModel),
                 responseMimeType: "application/json",
                 responseSchema: {
                   type: Type.OBJECT,
@@ -3857,7 +4103,7 @@ export function buildApiRouter(): express.Router {
             .join("\n")
         : "";
 
-      const candidates = ["gemini-3.1-flash-lite", "gemini-4-hydrogen"];
+      const candidates = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
       let response;
       let lastErr: unknown;
 
@@ -3875,6 +4121,7 @@ export function buildApiRouter(): express.Router {
                 "Distill the user's feedback into 1-2 crisp, durable, actionable Memory items (category: preference, playbook, fact, or reflection) and a short confirmation message.",
               ].join("\n\n"),
               config: {
+                ...buildFastConfig(candidate),
                 responseMimeType: "application/json",
                 responseSchema: {
                   type: Type.OBJECT,
@@ -4338,18 +4585,14 @@ export function buildApiRouter(): express.Router {
           const planPrompt = `${dtContext}\n\nCreate a clear, structured Deep Research plan for the following topic:\n"${opts.prompt}"\n\nInclude:\n1. Core Research Questions\n2. Key Dimensions & Comparison Criteria\n3. Target Source Types & Verification Steps\n4. Proposed Final Report Outline\n\nKeep it concise, actionable, and well-formatted in Markdown.`;
 
           let planText = "";
-          for (const candidate of filterFastCandidates([
-            "gemini-4-hydrogen",
-            "gemini-3.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite",
-          ])) {
+          for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
             try {
               const resp = await withRetry(() =>
                 opts.ai.models.generateContent({
                   model: candidate,
                   contents: planPrompt,
                   config: {
+                    ...buildFastConfig(candidate),
                     systemInstruction: `${METIS_SYSTEM_PROMPT}\n\n${dtContext}`,
                   },
                 })
@@ -4402,29 +4645,29 @@ export function buildApiRouter(): express.Router {
         let reportText = "";
         const sourceMap = new Map<string, { title: string; uri: string }>();
 
+        const researchOrderedModels = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
         const candidates: Array<{ model: string; withSearch: boolean }> =
           useWebSearch
             ? [
-                { model: "gemini-4-hydrogen", withSearch: true },
-                { model: "gemini-3.5-flash", withSearch: true },
-                { model: "gemini-3.5-flash-lite", withSearch: true },
-                { model: "gemini-3.1-flash-lite", withSearch: true },
-                { model: "gemini-4-hydrogen", withSearch: false },
-                { model: "gemini-3.5-flash", withSearch: false },
-                { model: "gemini-3.5-flash-lite", withSearch: false },
-                { model: "gemini-3.1-flash-lite", withSearch: false },
+                ...researchOrderedModels.map((model) => ({
+                  model,
+                  withSearch: true,
+                })),
+                ...researchOrderedModels.map((model) => ({
+                  model,
+                  withSearch: false,
+                })),
               ]
-            : [
-                { model: "gemini-4-hydrogen", withSearch: false },
-                { model: "gemini-3.5-flash", withSearch: false },
-                { model: "gemini-3.5-flash-lite", withSearch: false },
-                { model: "gemini-3.1-flash-lite", withSearch: false },
-              ];
+            : researchOrderedModels.map((model) => ({
+                model,
+                withSearch: false,
+              }));
 
         let lastErr: unknown;
         for (const attempt of candidates) {
           try {
             const config: Record<string, unknown> = {
+              ...buildFastConfig(attempt.model),
               systemInstruction: `${METIS_SYSTEM_PROMPT}\n\n${dtContext}`,
             };
             if (attempt.withSearch) {
@@ -4686,18 +4929,14 @@ export function buildApiRouter(): express.Router {
           ? `Previous Research Report:\n${priorReport.slice(0, 18000)}\n\nFollow-up question: ${prompt}`
           : prompt;
         let answer = "";
-        for (const candidate of filterFastCandidates([
-          "gemini-4-hydrogen",
-          "gemini-3.5-flash",
-          "gemini-3.5-flash-lite",
-          "gemini-3.1-flash-lite",
-        ])) {
+        for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
           try {
             const resp = await withRetry(() =>
               ai.models.generateContent({
                 model: candidate,
                 contents: contextReport,
                 config: {
+                  ...buildFastConfig(candidate),
                   systemInstruction: `${METIS_SYSTEM_PROMPT}\n\n${buildCurrentDateTimeContext()}`,
                 },
               })
@@ -4706,7 +4945,8 @@ export function buildApiRouter(): express.Router {
               answer = resp.text.trim();
               break;
             }
-          } catch {
+          } catch (err) {
+            recordModelFailure(candidate, err);
             continue;
           }
         }
@@ -4733,6 +4973,105 @@ export function buildApiRouter(): express.Router {
       res.status(formatted.status).json({
         error: formatted.message,
       });
+    }
+  });
+
+  // Streaming Deep Research Follow-up (SSE: words appear immediately)
+  router.post("/research/followup-stream", async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      const { ai } = getAiClients();
+      const prompt = String(req.body?.prompt || "").trim();
+      const previousInteractionId = String(
+        req.body?.previousInteractionId || ""
+      ).trim();
+
+      if (!prompt || !previousInteractionId) {
+        sendEvent({
+          type: "error",
+          message: "Follow-up prompt and previousInteractionId are required.",
+        });
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      const job = previousInteractionId.startsWith("free-research-")
+        ? freeResearchJobs.get(previousInteractionId)
+        : undefined;
+      const priorReport =
+        job?.fullOutput ||
+        (req.body?.previousOutput ? String(req.body.previousOutput) : "");
+      const contextReport = priorReport
+        ? `Previous Research Report:\n${priorReport.slice(0, 18000)}\n\nFollow-up question: ${prompt}`
+        : prompt;
+
+      if (previousInteractionId.startsWith("free-research-") || priorReport) {
+        let streamed = false;
+        let lastErr: unknown;
+        for (const candidate of filterFastCandidates([...FAST_TEXT_CANDIDATES])) {
+          let yieldedAny = false;
+          try {
+            const stream = await ai.models.generateContentStream({
+              model: candidate,
+              contents: contextReport,
+              config: {
+                ...buildFastConfig(candidate),
+                systemInstruction: `${METIS_SYSTEM_PROMPT}\n\n${buildCurrentDateTimeContext()}`,
+              },
+            });
+            for await (const chunk of stream) {
+              if (chunk.text) {
+                yieldedAny = true;
+                sendEvent({ type: "chunk", text: chunk.text });
+              }
+            }
+            if (yieldedAny) {
+              streamed = true;
+              break;
+            }
+          } catch (err) {
+            lastErr = err;
+            recordModelFailure(candidate, err);
+            if (!yieldedAny && isFailoverError(err)) continue;
+            throw err;
+          }
+        }
+        if (!streamed) {
+          throw lastErr instanceof Error
+            ? lastErr
+            : new Error("Unable to stream research follow-up.");
+        }
+        sendEvent({ type: "done", interactionId: previousInteractionId });
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      const interaction = (await ai.interactions.create({
+        model: "gemini-4-hydrogen",
+        input: prompt,
+        previous_interaction_id: previousInteractionId,
+      })) as unknown as Record<string, unknown>;
+      const parsed = extractDeepResearchState(interaction);
+      if (parsed.fullOutput) {
+        sendEvent({ type: "chunk", text: parsed.fullOutput });
+      }
+      sendEvent({ type: "done", interactionId: parsed.id });
+      if (!res.writableEnded) res.end();
+    } catch (err) {
+      const formatted = formatApiError(err);
+      sendEvent({ type: "error", message: formatted.message });
+      if (!res.writableEnded) res.end();
     }
   });
 
@@ -4784,12 +5123,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
       .join("\n\n");
 
     let lastErr: unknown;
-    const medicalModels = filterFastCandidates([
-      "gemini-4-hydrogen",
-      "gemini-3.5-flash",
-      "gemini-3.5-flash-lite",
-      "gemini-3.1-flash-lite",
-    ]);
+    const medicalModels = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
     for (let idx = 0; idx < medicalModels.length; idx += 1) {
       const candidate = medicalModels[idx];
       try {
@@ -4798,6 +5132,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
             model: candidate,
             contents: { parts },
             config: {
+              ...buildFastConfig(candidate),
               systemInstruction: sys,
               responseMimeType: "application/json",
               responseSchema,
@@ -4811,6 +5146,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
         return JSON.parse(raw) as T;
       } catch (err) {
         lastErr = err;
+        recordModelFailure(candidate, err);
         if (idx < medicalModels.length - 1) continue;
         throw err;
       }
@@ -5504,6 +5840,190 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
     }
   });
 
+  // 14f-stream. Streaming Metis Medical AI Chatbot (SSE: words appear immediately)
+  router.post("/medical/chat-stream", async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.setHeader("X-Accel-Buffering", "no");
+    res.flushHeaders?.();
+
+    const sendEvent = (payload: Record<string, unknown>) => {
+      if (!res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      const { ai } = getAiClients();
+      const {
+        message = "",
+        history = [],
+        profileContext = "",
+        authorizedRecords = [],
+        clientTimeZone = "",
+      } = req.body ?? {};
+
+      const cleanMessage = String(message || "").trim();
+      if (!cleanMessage) {
+        sendEvent({ type: "error", message: "Please enter a health question." });
+        if (!res.writableEnded) res.end();
+        return;
+      }
+
+      const recordsContext =
+        Array.isArray(authorizedRecords) && authorizedRecords.length > 0
+          ? authorizedRecords
+              .slice(0, 8)
+              .map(
+                (r: { title?: string; category?: string; recordDate?: string; summary?: string }) =>
+                  `[${r.category || "record"} | ${r.recordDate || "undated"}] ${r.title || "Record"}: ${String(r.summary || "").slice(0, 1200)}`
+              )
+              .join("\n")
+          : "No personal documents authorized for this chat turn.";
+
+      const historyText =
+        Array.isArray(history) && history.length > 0
+          ? history
+              .slice(-10)
+              .map(
+                (m: { role?: string; content?: string }) =>
+                  `${m.role === "assistant" ? "Metis Health" : "User"}: ${String(m.content || "").slice(0, 1500)}`
+              )
+              .join("\n")
+          : "";
+
+      const promptText = [
+        profileContext ? `Authorized User Health Profile:\n${String(profileContext).slice(0, 2000)}` : "",
+        `Authorized Health Records:\n${recordsContext}`,
+        historyText ? `Recent Conversation:\n${historyText}` : "",
+        `Current User Question: ${cleanMessage}`,
+        "Respond naturally, clearly, and empathetically using clean Markdown when helpful. Avoid repeating robotic legal disclaimers in every turn — instead communicate naturally like an informed healthcare guide, ask 1-2 targeted clarifying questions when useful, explain medical terms in plain language, and immediately advise calling 112 in India (or local emergency services) if red-flag symptoms appear.",
+        "On the very last line of your response, append ONLY this compact metadata tag on its own line: [URGENCY: routine] or [URGENCY: soon] or [URGENCY: urgent] or [URGENCY: emergency]",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const sys = [
+        MEDICAL_SAFETY_SYSTEM_PROMPT,
+        buildCurrentDateTimeContext(String(clientTimeZone || "")),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const redFlagRegex =
+        /\b(chest pain|chest tightness|chest pressure|heart attack|stroke|facial droop|slurred speech|shortness of breath|can'?t breathe|difficulty breathing|severe bleeding|uncontrolled bleeding|anaphylaxis|throat swelling|tongue swelling|seizure|unconscious|fainting|suicid|self-harm|kill myself|blue lips)\b/i;
+
+      let urgencyLevel: "routine" | "soon" | "urgent" | "emergency" =
+        redFlagRegex.test(cleanMessage) ? "emergency" : "routine";
+      let fullReply = "";
+      let holdBuffer = "";
+      let succeeded = false;
+      let lastErr: unknown;
+
+      const emitReplyChunk = (text: string) => {
+        if (!text) return;
+        fullReply += text;
+        sendEvent({ type: "chunk", text });
+      };
+
+      const medicalModels = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
+      for (const candidate of medicalModels) {
+        let yieldedAny = false;
+        holdBuffer = "";
+        fullReply = "";
+        try {
+          const stream = await ai.models.generateContentStream({
+            model: candidate,
+            contents: promptText,
+            config: {
+              ...buildFastConfig(candidate),
+              systemInstruction: sys,
+            },
+          });
+
+          for await (const chunk of stream) {
+            const delta = chunk.text || "";
+            if (!delta) continue;
+            yieldedAny = true;
+            holdBuffer += delta;
+            // Hold back the final 28 chars so trailing [URGENCY: ...] never flashes to the UI
+            const safeCut = holdBuffer.length - 28;
+            if (safeCut > 0) {
+              const bracketIdx = holdBuffer.lastIndexOf("[URGENCY:");
+              if (bracketIdx >= 0 && bracketIdx < safeCut) {
+                emitReplyChunk(holdBuffer.slice(0, bracketIdx));
+                holdBuffer = holdBuffer.slice(bracketIdx);
+              } else {
+                emitReplyChunk(holdBuffer.slice(0, safeCut));
+                holdBuffer = holdBuffer.slice(safeCut);
+              }
+            }
+          }
+
+          if (holdBuffer) {
+            const match = holdBuffer.match(
+              /\s*\[URGENCY:\s*(routine|soon|urgent|emergency)\]\s*$/i
+            );
+            if (match) {
+              const parsedUrgency = match[1].toLowerCase() as
+                | "routine"
+                | "soon"
+                | "urgent"
+                | "emergency";
+              if (urgencyLevel !== "emergency") {
+                urgencyLevel = parsedUrgency;
+              }
+              emitReplyChunk(holdBuffer.slice(0, match.index ?? holdBuffer.length));
+            } else {
+              emitReplyChunk(holdBuffer);
+            }
+          }
+
+          if (!yieldedAny || !fullReply.trim()) {
+            lastErr = new Error("Medical AI returned an empty response.");
+            continue;
+          }
+          succeeded = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          recordModelFailure(candidate, err);
+          if (!yieldedAny && isFailoverError(err)) continue;
+          throw err;
+        }
+      }
+
+      if (!succeeded) {
+        throw lastErr ?? new Error("Medical AI chat failed.");
+      }
+
+      const emergencyAlert = urgencyLevel === "emergency";
+      const emergencyGuidance = emergencyAlert
+        ? "Potential emergency symptoms detected. Please seek immediate emergency medical attention or call 112 in India (or your local emergency number) right away."
+        : "";
+
+      sendEvent({
+        type: "meta",
+        urgencyLevel,
+        emergencyAlert,
+        emergencyGuidance,
+      });
+      sendEvent({
+        type: "done",
+        reply: fullReply.trim(),
+        urgencyLevel,
+        emergencyAlert,
+        emergencyGuidance,
+      });
+      if (!res.writableEnded) res.end();
+    } catch (err) {
+      const formatted = formatApiError(err);
+      sendEvent({ type: "error", message: formatted.message });
+      if (!res.writableEnded) res.end();
+    }
+  });
+
   // 14g. AI Health Risk Assessment
   router.post("/medical/risk-assessment", async (req, res) => {
     try {
@@ -5871,12 +6391,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
         .filter(Boolean)
         .join("\n\n");
 
-      const liveModels = filterFastCandidates([
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen",
-      ]);
+      const liveModels = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
       let parsed: {
         userTranscript?: string;
         assistantText?: string;
@@ -6105,12 +6620,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
         .filter(Boolean)
         .join("\n\n");
 
-      const liveModels = filterFastCandidates([
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-4-hydrogen",
-      ]);
+      const liveModels = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
 
       let userTranscript = trimmedText;
       let assistantText = "";
@@ -6131,12 +6641,14 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
         "medical",
       ]);
 
-      // Sequential TTS queue so long replies start speaking early without firing concurrent 429 bursts
+      // Sequential TTS queue so the first sentence starts playing immediately without firing 429 bursts
       let ttsChain: Promise<void> = Promise.resolve();
       let ttsSentenceBuffer = "";
+      let ttsChunkCount = 0;
       const enqueueTtsSentence = (sentence: string) => {
         const clean = sentence.replace(/\s+/g, " ").trim();
         if (clean.length < 2) return;
+        ttsChunkCount += 1;
         ttsChain = ttsChain.then(async () => {
           const audioBase64 = await synthesizeFastTtsClip(
             v1betaAi,
@@ -6162,13 +6674,18 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
         ttsSentenceBuffer += delta;
 
         while (true) {
-          const match = ttsSentenceBuffer.match(/^([\s\S]{90,}?[.!?।\n])(?:\s+|$)/);
+          const minSentenceLen = ttsChunkCount === 0 ? 32 : 90;
+          const sentencePattern =
+            minSentenceLen === 32
+              ? /^([\s\S]{32,}?[.!?।\n])(?:\s+|$)/
+              : /^([\s\S]{90,}?[.!?।\n])(?:\s+|$)/;
+          const match = ttsSentenceBuffer.match(sentencePattern);
           if (match) {
             enqueueTtsSentence(match[1]);
             ttsSentenceBuffer = ttsSentenceBuffer.slice(match[0].length);
-          } else if (ttsSentenceBuffer.length >= 260) {
-            const cutIdx = ttsSentenceBuffer.lastIndexOf(" ", 240);
-            const idx = cutIdx > 80 ? cutIdx : 240;
+          } else if (ttsSentenceBuffer.length >= 240) {
+            const cutIdx = ttsSentenceBuffer.lastIndexOf(" ", 220);
+            const idx = cutIdx > 70 ? cutIdx : 220;
             enqueueTtsSentence(ttsSentenceBuffer.slice(0, idx));
             ttsSentenceBuffer = ttsSentenceBuffer.slice(idx).trimStart();
           } else {
@@ -6416,12 +6933,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
       });
 
       const runTranslate = async () => {
-        const translateModels = filterFastCandidates([
-          "gemini-3.5-flash-lite",
-          "gemini-3.5-flash",
-          "gemini-3.1-flash-lite",
-          "gemini-4-hydrogen",
-        ]);
+        const translateModels = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
         let parsed: {
           sourceTranscript?: string;
           translatedText?: string;
@@ -6556,80 +7068,94 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
         text: [
           `Act as a real-time simultaneous interpreter translating into ${targetDesc} (${String(targetLanguageCode)}).`,
           hasAudio
-            ? "1. Transcribe the speaker's utterance in `sourceTranscript` and identify `detectedLanguage`."
-            : `1. Source text: "${trimmedText}". Put it in \`sourceTranscript\` and identify \`detectedLanguage\`.`,
+            ? "Listen to the speaker's audio and output STRICTLY in this 3-line format (no markdown fences, no extra commentary):"
+            : `Source text: "${trimmedText}". Output STRICTLY in this 3-line format (no markdown fences, no extra commentary):`,
+          "SOURCE: <accurate original utterance>",
+          "LANG: <detected source language name>",
           echoTargetLanguage
-            ? `2. Translate into natural, fluent spoken ${targetDesc}. If already in ${targetDesc}, repeat cleanly.`
-            : `2. Translate into natural, fluent spoken ${targetDesc}.`,
+            ? `TRANSLATION: <natural, fluent spoken ${targetDesc} translation; if already in ${targetDesc}, repeat cleanly>`
+            : `TRANSLATION: <natural, fluent spoken ${targetDesc} translation>`,
           glossary && String(glossary).trim()
             ? `Glossary:\n${String(glossary).trim()}`
             : "",
-          "Output ONLY JSON matching the schema.",
         ]
           .filter(Boolean)
           .join("\n"),
       });
 
-        const translateModels = filterFastCandidates([
-          "gemini-3.5-flash-lite",
-          "gemini-3.5-flash",
-          "gemini-3.1-flash-lite",
-          "gemini-4-hydrogen",
-        ]);
+      const translateModels = filterFastCandidates([...FAST_TEXT_CANDIDATES]);
 
-      let parsed: {
-        sourceTranscript?: string;
-        translatedText?: string;
-        detectedLanguage?: string;
-      } | null = null;
+      let sourceTranscript = trimmedText;
+      let detectedLanguage = "";
+      let translatedText = "";
+      let succeeded = false;
       let lastErr: unknown;
 
       for (const model of translateModels) {
+        let yieldedAny = false;
+        let fullRaw = "";
         try {
-          const resp = await ai.models.generateContent({
+          const stream = await ai.models.generateContentStream({
             model,
             contents: [{ role: "user", parts }],
             config: {
               ...buildFastConfig(model, "minimal"),
-              responseMimeType: "application/json",
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: {
-                  sourceTranscript: { type: Type.STRING },
-                  translatedText: { type: Type.STRING },
-                  detectedLanguage: { type: Type.STRING },
-                },
-                required: ["sourceTranscript", "translatedText"],
-              },
             },
           });
-          const raw = (resp.text || "{}")
-            .trim()
-            .replace(/^```(?:json)?\s*/i, "")
-            .replace(/\s*```$/i, "");
-          parsed = JSON.parse(raw);
+
+          for await (const chunk of stream) {
+            const delta = chunk.text || "";
+            if (!delta) continue;
+            yieldedAny = true;
+            fullRaw += delta;
+          }
+
+          if (!yieldedAny || !fullRaw.trim()) {
+            lastErr = new Error("Empty translation response.");
+            continue;
+          }
+
+          const lines = fullRaw.replace(/^```[\s\S]*?\n|```$/g, "").trim().split("\n");
+          const transLines: string[] = [];
+          let inTranslation = false;
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            if (/^SOURCE:\s*/i.test(line)) {
+              sourceTranscript = line.replace(/^SOURCE:\s*/i, "").trim() || trimmedText;
+              inTranslation = false;
+            } else if (/^LANG:\s*/i.test(line)) {
+              detectedLanguage = line.replace(/^LANG:\s*/i, "").trim();
+              inTranslation = false;
+            } else if (/^TRANSLATION:\s*/i.test(line)) {
+              const firstPart = line.replace(/^TRANSLATION:\s*/i, "").trim();
+              if (firstPart) transLines.push(firstPart);
+              inTranslation = true;
+            } else if (inTranslation) {
+              transLines.push(line);
+            }
+          }
+
+          translatedText = transLines.join(" ").trim() || fullRaw.trim();
+          succeeded = true;
           break;
         } catch (err) {
           lastErr = err;
           recordModelFailure(model, err);
+          if (!yieldedAny && isFailoverError(err)) continue;
+          throw err;
         }
       }
 
-      if (!parsed || !parsed.translatedText) {
+      if (!succeeded || !translatedText) {
         throw lastErr instanceof Error
           ? lastErr
           : new Error("Translation failed.");
       }
 
-      const sourceTranscript = String(
-        parsed.sourceTranscript || trimmedText
-      ).trim();
-      const translatedText = String(parsed.translatedText).trim();
-      const detectedLanguage = String(parsed.detectedLanguage || "").trim();
-
       sendEvent({
         type: "translation",
-        sourceTranscript,
+        sourceTranscript: sourceTranscript || trimmedText || "(Voice input)",
         translatedText,
         detectedLanguage,
       });

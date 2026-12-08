@@ -630,6 +630,109 @@ export async function analyzeMedia(payload: {
   }>(res, "Analysis failed.");
 }
 
+export async function streamAnalyzeMedia(
+  payload: {
+    file?: File | null;
+    textContent?: string;
+    prompt: string;
+    mode: string;
+    model: TextModelId;
+    history?: Array<{ question: string; answer: string }>;
+  },
+  callbacks: {
+    onMeta?: (meta: { fileName: string; mimeType: string }) => void;
+    onChunk: (delta: string) => void;
+  },
+  signal?: AbortSignal
+): Promise<{
+  analysis: string;
+  model: string;
+  fileName: string;
+  mimeType: string;
+}> {
+  const form = new FormData();
+  if (payload.file) form.append("file", payload.file);
+  if (payload.textContent) form.append("textContent", payload.textContent);
+  form.append("prompt", payload.prompt);
+  form.append("mode", payload.mode);
+  form.append("model", payload.model);
+  form.append("clientTimeZone", getClientTimeZone());
+  if (payload.history && payload.history.length > 0) {
+    form.append("history", JSON.stringify(payload.history));
+  }
+
+  const res = await fetch(apiUrl("/api/analyze-stream"), {
+    method: "POST",
+    body: form,
+    signal,
+  });
+
+  if (res.status === 404 || !res.body) {
+    const fallback = await analyzeMedia(payload);
+    callbacks.onMeta?.({
+      fileName: fallback.fileName,
+      mimeType: fallback.mimeType,
+    });
+    if (fallback.analysis) callbacks.onChunk(fallback.analysis);
+    return fallback;
+  }
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || "Analysis failed.");
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let analysis = "";
+  let model = String(payload.model);
+  let fileName = payload.file?.name || "Inline Text";
+  let mimeType = payload.file?.type || "text/plain";
+
+  const processBlock = (block: string) => {
+    const dataLines = block
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim());
+    if (dataLines.length === 0) return;
+    let ev: Record<string, unknown>;
+    try {
+      ev = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+    if (ev.type === "meta") {
+      if (typeof ev.fileName === "string") fileName = ev.fileName;
+      if (typeof ev.mimeType === "string") mimeType = ev.mimeType;
+      callbacks.onMeta?.({ fileName, mimeType });
+    } else if (ev.type === "chunk" && typeof ev.text === "string") {
+      analysis += ev.text;
+      callbacks.onChunk(ev.text);
+    } else if (ev.type === "done") {
+      if (typeof ev.model === "string") model = ev.model;
+      if (typeof ev.fileName === "string") fileName = ev.fileName;
+      if (typeof ev.mimeType === "string") mimeType = ev.mimeType;
+    } else if (ev.type === "error") {
+      throw new Error(String(ev.message || "Analysis failed."));
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      if (block.trim()) processBlock(block);
+    }
+  }
+  if (buffer.trim()) processBlock(buffer);
+
+  return { analysis, model, fileName, mimeType };
+}
+
 export async function runMetisAgent(
   params: {
     goal: string;
@@ -887,6 +990,50 @@ export async function followUpDeepResearch(payload: {
     res,
     "Failed to send research follow-up."
   );
+}
+
+export async function streamFollowUpDeepResearch(
+  payload: {
+    prompt: string;
+    previousInteractionId: string;
+    previousOutput?: string;
+  },
+  callbacks: {
+    onChunk: (delta: string) => void;
+  },
+  signal?: AbortSignal
+): Promise<{ interactionId: string; answer: string }> {
+  let answer = "";
+  let interactionId = payload.previousInteractionId;
+  let streamErr: string | null = null;
+
+  const supported = await consumeSsePost(
+    "/api/research/followup-stream",
+    payload,
+    (ev) => {
+      if (ev.type === "chunk" && typeof ev.text === "string") {
+        answer += ev.text;
+        callbacks.onChunk(ev.text);
+      } else if (ev.type === "done" && typeof ev.interactionId === "string") {
+        interactionId = ev.interactionId;
+      } else if (ev.type === "error") {
+        streamErr = String(ev.message || "Failed to send research follow-up.");
+      }
+    },
+    signal
+  );
+
+  if (streamErr) {
+    throw new Error(streamErr);
+  }
+
+  if (!supported) {
+    const fallback = await followUpDeepResearch(payload);
+    if (fallback.answer) callbacks.onChunk(fallback.answer);
+    return fallback;
+  }
+
+  return { interactionId, answer };
 }
 
 export function getLiveTranslateWsUrl(): string {

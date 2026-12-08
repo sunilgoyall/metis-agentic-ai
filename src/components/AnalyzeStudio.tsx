@@ -17,10 +17,10 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import {
-  analyzeMedia,
   downloadDataUrl,
   formatBytes,
   generateSpeech,
+  streamAnalyzeMedia,
 } from "../lib/api";
 import type { GeneratedAsset, TextModelId } from "../types/metis";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -135,13 +135,38 @@ export function AnalyzeStudio({
     setQaHistory([]);
 
     try {
-      const data = await analyzeMedia({
-        file: sourceKind === "file" ? file : null,
-        textContent: sourceKind === "text" ? textContent : undefined,
-        prompt: question.trim(),
-        mode,
+      const initialName =
+        sourceKind === "file" && file ? file.name : "Inline Text";
+      setResult({
+        analysis: "",
         model,
+        fileName: initialName,
       });
+      const data = await streamAnalyzeMedia(
+        {
+          file: sourceKind === "file" ? file : null,
+          textContent: sourceKind === "text" ? textContent : undefined,
+          prompt: question.trim(),
+          mode,
+          model,
+        },
+        {
+          onMeta: (meta) => {
+            setResult((prev) =>
+              prev
+                ? { ...prev, fileName: meta.fileName }
+                : { analysis: "", model, fileName: meta.fileName }
+            );
+          },
+          onChunk: (delta) => {
+            setResult((prev) =>
+              prev
+                ? { ...prev, analysis: prev.analysis + delta }
+                : { analysis: delta, model, fileName: initialName }
+            );
+          },
+        }
+      );
       setResult({
         analysis: data.analysis,
         model: data.model,
@@ -160,21 +185,45 @@ export function AnalyzeStudio({
     if (sourceKind === "text" && !textContent.trim()) return;
 
     const q = followUpQuestion.trim();
+    const priorHistory = qaHistory;
     setFollowUpQuestion("");
     setIsFollowingUp(true);
     setError(null);
+    setQaHistory((prev) => [...prev, { question: q, answer: "" }]);
 
     try {
-      const data = await analyzeMedia({
-        file: sourceKind === "file" ? file : null,
-        textContent: sourceKind === "text" ? textContent : undefined,
-        prompt: q,
-        mode: "qa",
-        model,
-        history: qaHistory,
+      const data = await streamAnalyzeMedia(
+        {
+          file: sourceKind === "file" ? file : null,
+          textContent: sourceKind === "text" ? textContent : undefined,
+          prompt: q,
+          mode: "qa",
+          model,
+          history: priorHistory,
+        },
+        {
+          onChunk: (delta) => {
+            setQaHistory((prev) => {
+              if (prev.length === 0) return prev;
+              const next = [...prev];
+              const last = next[next.length - 1];
+              next[next.length - 1] = {
+                ...last,
+                answer: last.answer + delta,
+              };
+              return next;
+            });
+          },
+        }
+      );
+      setQaHistory((prev) => {
+        if (prev.length === 0) return prev;
+        const next = [...prev];
+        next[next.length - 1] = { question: q, answer: data.analysis };
+        return next;
       });
-      setQaHistory((prev) => [...prev, { question: q, answer: data.analysis }]);
     } catch (err) {
+      setQaHistory((prev) => prev.slice(0, -1));
       setError(err instanceof Error ? err.message : "Follow-up failed.");
     } finally {
       setIsFollowingUp(false);

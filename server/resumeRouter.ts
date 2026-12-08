@@ -66,10 +66,10 @@ function extractJsonObject<T>(rawText: string): T {
 }
 
 const RESUME_MODEL_CHAIN = [
-  "gemini-4-hydrogen",
-  "gemini-3.1-flash-lite",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.1-flash-lite",
 ] as const;
 
 async function runGeminiJson<T>(
@@ -88,7 +88,11 @@ async function runGeminiJson<T>(
         config: {
           systemInstruction: `${systemInstruction}\n\n${RESUME_INTEGRITY_RULES}\n\nRespond ONLY with valid JSON matching the exact requested structure. Do not wrap in markdown commentary.`,
           responseMimeType: "application/json",
-          ...(model === "gemini-4-hydrogen" ? { thinkingConfig: { thinkingLevel } } : {}),
+          ...(model.startsWith("gemini-2.5")
+            ? { thinkingConfig: { thinkingBudget: 0 } }
+            : model === "gemini-4-hydrogen"
+              ? { thinkingConfig: { thinkingLevel } }
+              : {}),
         },
       });
       const text = response.text;

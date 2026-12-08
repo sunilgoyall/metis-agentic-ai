@@ -95,10 +95,10 @@ function getDocAiClient(): GoogleGenAI {
 }
 
 const DOC_MODEL_CHAIN = [
-  "gemini-3.1-flash-lite",
-  "gemini-4-hydrogen",
   "gemini-2.5-flash",
   "gemini-2.5-flash-lite",
+  "gemini-4-hydrogen",
+  "gemini-3.1-flash-lite",
 ];
 
 function parseAiJson<T>(raw: string): T {
@@ -136,6 +136,9 @@ async function runDocJsonAi<T>(
         responseSchema,
         maxOutputTokens: 8192,
       };
+      if (model.startsWith("gemini-2.5")) {
+        cfg.thinkingConfig = { thinkingBudget: 0 };
+      }
       if (!model.startsWith("gemini-4")) {
         cfg.temperature = 0.35;
       }
@@ -168,6 +171,9 @@ async function runDocTextAi(
           systemInstruction:
             systemInstruction ||
             "You are Metis Document Studio's intelligent document analyst. Respond clearly, accurately, and concisely in well-formatted Markdown.",
+          ...(model.startsWith("gemini-2.5")
+            ? { thinkingConfig: { thinkingBudget: 0 } }
+            : {}),
         },
       });
       return (resp.text || "").trim();

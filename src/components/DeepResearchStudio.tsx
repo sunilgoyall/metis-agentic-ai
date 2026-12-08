@@ -18,7 +18,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import {
   downloadDataUrl,
-  followUpDeepResearch,
+  streamFollowUpDeepResearch,
   pollDeepResearch,
   startDeepResearch,
   type DeepResearchProgressStep,
@@ -228,15 +228,38 @@ export function DeepResearchStudio() {
     setFollowUpText("");
     setIsFollowingUp(true);
     setError(null);
+    setFollowUps((prev) => [...prev, { question: q, answer: "" }]);
     try {
-      const data = await followUpDeepResearch({
-        prompt: q,
-        previousInteractionId: interactionId,
-        previousOutput: report || undefined,
-      });
+      const data = await streamFollowUpDeepResearch(
+        {
+          prompt: q,
+          previousInteractionId: interactionId,
+          previousOutput: report || undefined,
+        },
+        {
+          onChunk: (delta) => {
+            setFollowUps((prev) => {
+              if (prev.length === 0) return prev;
+              const next = [...prev];
+              const last = next[next.length - 1];
+              next[next.length - 1] = {
+                ...last,
+                answer: last.answer + delta,
+              };
+              return next;
+            });
+          },
+        }
+      );
       setInteractionId(data.interactionId);
-      setFollowUps((prev) => [...prev, { question: q, answer: data.answer }]);
+      setFollowUps((prev) => {
+        if (prev.length === 0) return prev;
+        const next = [...prev];
+        next[next.length - 1] = { question: q, answer: data.answer };
+        return next;
+      });
     } catch (err) {
+      setFollowUps((prev) => prev.slice(0, -1));
       setError(
         err instanceof Error ? err.message : "Follow-up request failed."
       );
