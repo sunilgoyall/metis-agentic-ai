@@ -3,13 +3,30 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
+    "api/chat/stream.mjs": {
+      "maxDuration": 60,
+      "memory": 1024
+    },
     "api/index.mjs": {
       "maxDuration": 60,
       "memory": 1024,
-      "includeFiles": "api/_server.mjs"
+      "includeFiles": "api/_*.mjs"
     }
   },
+  "headers": [
+    {
+      "source": "/api/(chat/stream|analyze-stream|audio/tts-stream|agent/run|research/followup-stream|medical/chat-stream|live/voice-turn-stream|live/translate-turn-stream)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-cache, no-transform" },
+        { "key": "X-Accel-Buffering", "value": "no" }
+      ]
+    }
+  ],
   "rewrites": [
+    {
+      "source": "/api/chat/stream",
+      "destination": "/api/chat/stream.mjs"
+    },
     {
       "source": "/api/(.*)",
       "destination": "/api/index.mjs?__metis_path=$1"

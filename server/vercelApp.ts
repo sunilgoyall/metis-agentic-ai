@@ -10,10 +10,6 @@ import {
   Type,
   type FunctionDeclaration,
 } from "@google/genai";
-import { buildAccountRouter } from "./accountRouter.ts";
-import { buildDocumentRouter } from "./documentRouter.ts";
-import { buildMusicRouter } from "./musicRouter.ts";
-import { buildResumeRouter } from "./resumeRouter.ts";
 
 // ---------------------------------------------------------------------------
 // Media Synthesis & SVG Sanitization Helpers (inlined so api/index.ts has
@@ -1495,19 +1491,33 @@ export function buildApiRouter(): express.Router {
     }
   });
 
-  // 1. Streaming Multimodal Chat (SSE)
-  router.post("/chat/stream", async (req, res) => {
+  const initSseStream = (res: express.Response) => {
+    res.status(200);
     res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
     res.setHeader("Cache-Control", "no-cache, no-transform");
     res.setHeader("Connection", "keep-alive");
+    res.setHeader("Content-Encoding", "none");
     res.setHeader("X-Accel-Buffering", "no");
     res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
+    const flushable = res as express.Response & { flush?: () => void };
+    if (!res.writableEnded) {
+      res.write(": stream-open\n\n");
+      flushable.flush?.();
+    }
+    return (payload: Record<string, unknown>) => {
       if (!res.writableEnded) {
         res.write(`data: ${JSON.stringify(payload)}\n\n`);
+        flushable.flush?.();
       }
     };
+  };
+
+  // 1. Streaming Multimodal Chat (SSE)
+  router.post("/chat/stream", async (req, res) => {
+    const tStart = Date.now();
+    const reqId = `chat-${tStart.toString(36)}`;
+    console.log(`[chat/stream] ${reqId} start | ts=${tStart}`);
+    const sendEvent = initSseStream(res);
 
     try {
       const { ai } = getAiClients();
@@ -1651,9 +1661,14 @@ export function buildApiRouter(): express.Router {
       let usedModel = model;
       let streamedSuccessfully = false;
       let lastStreamErr: unknown;
+      let totalChunks = 0;
 
       for (const attempt of attempts) {
         let yieldedAnyChunk = false;
+        const tGeminiReq = Date.now();
+        console.log(
+          `[chat/stream] ${reqId} gemini_request | +${tGeminiReq - tStart}ms | model=${attempt.candidate} | search=${attempt.allowSearch}`
+        );
         try {
           const stream = await ai.models.generateContentStream({
             model: attempt.candidate,
@@ -1667,7 +1682,14 @@ export function buildApiRouter(): express.Router {
 
           for await (const chunk of stream) {
             if (chunk.text) {
+              if (!yieldedAnyChunk) {
+                const tFirst = Date.now();
+                console.log(
+                  `[chat/stream] ${reqId} gemini_first_chunk | +${tFirst - tStart}ms | gemini_ttfb_ms=${tFirst - tGeminiReq} | model=${attempt.candidate}`
+                );
+              }
               yieldedAnyChunk = true;
+              totalChunks += 1;
               sendEvent({ type: "chunk", text: chunk.text });
             }
             const groundingChunks =
@@ -1719,6 +1741,9 @@ export function buildApiRouter(): express.Router {
       }
 
       sendEvent({ type: "done", model: usedModel });
+      console.log(
+        `[chat/stream] ${reqId} done | +${Date.now() - tStart}ms | chunks=${totalChunks} | model=${usedModel}`
+      );
       if (!res.writableEnded) res.end();
     } catch (err) {
       const formatted = formatApiError(err);
@@ -1922,17 +1947,7 @@ export function buildApiRouter(): express.Router {
   // 2b. Streaming Multimodal & Document Analyzer (SSE: words appear immediately)
   router.post("/analyze-stream", upload.single("file"), async (req, res) => {
     const uploadedPath = req.file?.path;
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
+    const sendEvent = initSseStream(res);
 
     try {
       const { ai } = getAiClients();
@@ -2282,17 +2297,7 @@ export function buildApiRouter(): express.Router {
 
   // 3b. Streaming Sentence-Pipelined Speech Synthesis (SSE for instant Read Aloud)
   router.post("/audio/tts-stream", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
+    const sendEvent = initSseStream(res);
 
     try {
       const { v1betaAi } = getAiClients();
@@ -3614,17 +3619,7 @@ export function buildApiRouter(): express.Router {
 
   // 8. Autonomous Self-Learning Agent Run (SSE Multi-Step Tool Loop + Post-Run Reflection)
   router.post("/agent/run", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
+    const sendEvent = initSseStream(res);
 
     try {
       const { ai } = getAiClients();
@@ -4978,17 +4973,7 @@ export function buildApiRouter(): express.Router {
 
   // Streaming Deep Research Follow-up (SSE: words appear immediately)
   router.post("/research/followup-stream", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
+    const sendEvent = initSseStream(res);
 
     try {
       const { ai } = getAiClients();
@@ -5842,17 +5827,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
 
   // 14f-stream. Streaming Metis Medical AI Chatbot (SSE: words appear immediately)
   router.post("/medical/chat-stream", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
+    const sendEvent = initSseStream(res);
 
     try {
       const { ai } = getAiClients();
@@ -6506,17 +6481,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
 
   // 15b. Streaming Serverless Live Voice Turn (SSE: instant transcript + streamed reply + sentence-pipelined TTS)
   router.post("/live/voice-turn-stream", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
+    const sendEvent = initSseStream(res);
 
     try {
       const { ai, v1betaAi } = getAiClients();
@@ -7011,17 +6976,7 @@ STRICT MEDICAL SAFETY & RELIABILITY MANDATES:
 
   // 16b. Streaming Serverless Live Translate Turn (SSE: instant text before TTS finishes)
   router.post("/live/translate-turn-stream", async (req, res) => {
-    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
-    res.setHeader("Cache-Control", "no-cache, no-transform");
-    res.setHeader("Connection", "keep-alive");
-    res.setHeader("X-Accel-Buffering", "no");
-    res.flushHeaders?.();
-
-    const sendEvent = (payload: Record<string, unknown>) => {
-      if (!res.writableEnded) {
-        res.write(`data: ${JSON.stringify(payload)}\n\n`);
-      }
-    };
+    const sendEvent = initSseStream(res);
 
     try {
       const { ai, v1betaAi } = getAiClients();
@@ -7276,20 +7231,85 @@ apiApp.use((req, res, next) => {
   next();
 });
 
-const accountRouter = buildAccountRouter();
-const documentRouter = buildDocumentRouter();
-const musicRouter = buildMusicRouter();
-const resumeRouter = buildResumeRouter();
+function createLazyRouter(
+  bundleFile: string,
+  devSourceFile: string,
+  builderExport: string,
+  pathPredicate?: (req: express.Request) => boolean
+): express.RequestHandler {
+  let routerPromise: Promise<express.Router> | null = null;
+  const loadRouter = async (): Promise<express.Router> => {
+    const t0 = Date.now();
+    const isBundled = import.meta.url.endsWith("_server.mjs");
+    const targetHref = new URL(
+      isBundled ? bundleFile : devSourceFile,
+      import.meta.url
+    ).href;
+    const mod = (await import(/* @vite-ignore */ targetHref)) as Record<
+      string,
+      () => express.Router
+    >;
+    const builder = mod[builderExport];
+    if (typeof builder !== "function") {
+      throw new Error(`Lazy router export "${builderExport}" not found in ${targetHref}`);
+    }
+    const built = builder();
+    console.log(
+      `[api/lazy] loaded ${builderExport} in ${Date.now() - t0}ms`
+    );
+    return built;
+  };
+
+  return (req, res, next) => {
+    if (pathPredicate && !pathPredicate(req)) {
+      next();
+      return;
+    }
+    if (!routerPromise) {
+      routerPromise = loadRouter().catch((err) => {
+        routerPromise = null;
+        throw err;
+      });
+    }
+    routerPromise
+      .then((router) => router(req, res, next))
+      .catch((err) => next(err));
+  };
+}
+
+// Heavy sub-routers (SQL/Drizzle/pg, SMTP/nodemailer, ExcelJS/DOCX/PDF-lib,
+// Music/MIDI, Resume/pdfjs-dist) are lazy-loaded strictly when their routes are hit.
+const lazyDocumentRouter = createLazyRouter(
+  "./_documents.mjs",
+  "./documentRouter.ts",
+  "buildDocumentRouter"
+);
+const lazyMusicRouter = createLazyRouter(
+  "./_music.mjs",
+  "./musicRouter.ts",
+  "buildMusicRouter"
+);
+const lazyResumeRouter = createLazyRouter(
+  "./_resume.mjs",
+  "./resumeRouter.ts",
+  "buildResumeRouter"
+);
+const lazyAccountRouter = createLazyRouter(
+  "./_account.mjs",
+  "./accountRouter.ts",
+  "buildAccountRouter",
+  (req) => req.path.startsWith("/auth") || req.path.startsWith("/account")
+);
 const sharedRouter = buildApiRouter();
 
-apiApp.use("/api/documents", documentRouter);
-apiApp.use("/documents", documentRouter);
-apiApp.use("/api/music", musicRouter);
-apiApp.use("/music", musicRouter);
-apiApp.use("/api/resume", resumeRouter);
-apiApp.use("/resume", resumeRouter);
-apiApp.use("/api", accountRouter);
-apiApp.use("/", accountRouter);
+apiApp.use("/api/documents", lazyDocumentRouter);
+apiApp.use("/documents", lazyDocumentRouter);
+apiApp.use("/api/music", lazyMusicRouter);
+apiApp.use("/music", lazyMusicRouter);
+apiApp.use("/api/resume", lazyResumeRouter);
+apiApp.use("/resume", lazyResumeRouter);
+apiApp.use("/api", lazyAccountRouter);
+apiApp.use("/", lazyAccountRouter);
 apiApp.use("/api", sharedRouter);
 apiApp.use("/", sharedRouter);
 

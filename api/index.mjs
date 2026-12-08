@@ -2,8 +2,10 @@ let cachedApp = null;
 
 async function loadApiApp() {
   if (cachedApp) return cachedApp;
+  const t0 = Date.now();
   const mod = await import("./_server.mjs");
   cachedApp = mod.default;
+  console.log(`[api/index] cold_load_server_ms=${Date.now() - t0}`);
   return cachedApp;
 }
 

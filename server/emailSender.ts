@@ -1,5 +1,3 @@
-import nodemailer from "nodemailer";
-
 export type MailProviderKind = "resend" | "smtp" | "none";
 
 export interface MailConfigStatus {
@@ -119,6 +117,7 @@ export async function sendLoginOtpEmail(params: {
   const from = (process.env.EMAIL_FROM || "").trim() || `Metis <${user}>`;
 
   try {
+    const { default: nodemailer } = await import("nodemailer");
     const transporter = nodemailer.createTransport({
       host,
       port,
