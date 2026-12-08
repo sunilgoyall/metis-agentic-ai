@@ -269,10 +269,10 @@ export function DialogueStudio({
     try {
       await streamMetisChat(
         {
-          messages: nextHistory.map((m) => ({
+          messages: nextHistory.slice(-24).map((m, idx, arr) => ({
             role: m.role,
             text: m.text,
-            attachments: m.attachments,
+            attachments: idx >= arr.length - 2 ? m.attachments : undefined,
           })),
           model: session.model,
           thinkingLevel: session.thinkingLevel,
@@ -392,10 +392,10 @@ export function DialogueStudio({
 
     streamMetisChat(
       {
-        messages: validTrimmed.map((m) => ({
+        messages: validTrimmed.slice(-24).map((m, idx, arr) => ({
           role: m.role,
           text: m.text,
-          attachments: m.attachments,
+          attachments: idx >= arr.length - 2 ? m.attachments : undefined,
         })),
         model: session.model,
         thinkingLevel: session.thinkingLevel,

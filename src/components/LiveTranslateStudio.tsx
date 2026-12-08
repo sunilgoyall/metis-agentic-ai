@@ -413,7 +413,7 @@ export function LiveTranslateStudio() {
           if (!isReadyRef.current && wsRef.current === ws) {
             activateServerlessFallback();
           }
-        }, 4500);
+        }, 1500);
 
         ws.onopen = () => {
           if (connectTimeoutRef.current !== null) {
@@ -422,7 +422,7 @@ export function LiveTranslateStudio() {
               if (!isReadyRef.current && wsRef.current === ws) {
                 activateServerlessFallback();
               }
-            }, 8000);
+            }, 3500);
           }
           ws.send(
             JSON.stringify({

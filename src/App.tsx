@@ -90,7 +90,7 @@ import {
   syncMemoriesToSqlApi,
   type AccountUserProfile,
 } from "./lib/accountApi";
-import { formatTimeAgo } from "./lib/api";
+import { apiUrl, formatTimeAgo } from "./lib/api";
 import { auth, signOutMedicalAccount } from "./lib/firebase";
 import { mergeGuestAndRemoteSessions } from "./lib/sessionMerge";
 import type {
@@ -256,6 +256,16 @@ export default function App() {
   useEffect(() => {
     memoriesRef.current = memories;
   }, [memories]);
+
+  // Pre-warm serverless Node.js API container silently in the background on production hosts
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const host = window.location.hostname;
+    if (host === "localhost" || host === "127.0.0.1") return;
+    fetch(apiUrl("/api/health"), { method: "GET", cache: "no-store" }).catch(
+      () => {}
+    );
+  }, []);
 
   const setPersistedGuestMode = useCallback((enabled: boolean) => {
     setGuestMode(enabled);
